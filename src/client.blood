@@ -1,0 +1,77 @@
+namespace verba.client
+
+pub fn read_port() -> u64 needs { std.sys.Env, std.sys.Fs } {
+    let path = verba.paths.port_file()
+    let content = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return 0, std.Malformed { .. } => return 0 }
+    std.num.parse_u64(content.trim()) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+pub fn send_command(command: str) -> str needs { std.sys.Net, std.sys.Fs, std.sys.Env } {
+    let port = read_port()
+    if port == 0 || port > 65535 {
+        return ""
+    }
+    let addr = std.sys.SocketAddr.localhost(port.to_u16())
+    let fd = std.sys.Net.connect(addr, std.Option.None) catch { std.sys.IoError { .. } => return "" }
+    let sent = try { std.sys.Net.send(fd, std.bytes.of_str(command.clone()))?; true } catch { std.sys.IoError { .. } => false }
+    if !sent {
+        std.sys.Net.close_quiet(move fd)
+        return ""
+    }
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    while buf.len() < 65536 {
+        let n = std.sys.Net.recv_upto(fd, mut buf, 4096) catch { std.sys.IoError { .. } => break }
+        if n == 0 {
+            break
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    std.text.from_utf8_lossy(buf.view_of()).clone()
+}
+
+pub fn ping() -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Env } {
+    send_command("PING").starts_with("OK")
+}
+
+pub fn ensure_daemon() -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    if ping() {
+        return true
+    }
+    let exe = verba.platform.exe_path()
+    let log_path = verba.paths.log_file()
+    let script = "exec $exe daemon >> $log_path 2>&1"
+    verba.log.info("starting daemon: $script")
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push(script.clone())
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return false }
+    let r = std.sys.IoChild.detach(move child)
+    match r {
+        .Ok(pid) => {
+            verba.log.info("daemon launcher pid=${pid.to_u64()}")
+        }
+        .Err(std.sys.IoDetachError { child, error }) => {
+            verba.log.err("failed to detach daemon launcher")
+            std.sys.IoChild.abort(move child)
+            return false
+        }
+    }
+    let left: u64 = 30
+    while left > 0 {
+        if ping() {
+            return true
+        }
+        std.time.sleep(std.time.millis(100))
+        left = left - 1
+    }
+    verba.log.err("daemon did not come up (see $log_path)")
+    false
+}

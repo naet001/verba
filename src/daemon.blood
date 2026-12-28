@@ -1,0 +1,177 @@
+namespace verba.daemon
+
+fn read_command(fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let buf = std.bytes.Bytes.with_capacity(4096)
+    let n = std.sys.Net.recv_upto(fd, mut buf, 4096) catch { std.sys.IoError { .. } => return "" }
+    if n == 0 {
+        return ""
+    }
+    std.text.from_utf8_lossy(buf.view_of()).clone()
+}
+
+fn read_audio(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    std.sys.Fs.read(path) catch { std.sys.IoError { .. } => Vec.new() }
+}
+
+pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    let cfg = verba.config.load_default()
+    let verr = verba.config.validate(cfg.clone())
+    if verr != "" {
+        verba.log.err("daemon: invalid config: $verr")
+        return 2
+    }
+    let session = verba.platform.session_kind(cfg.session_type.clone())
+    let backend = verba.audio.resolve_program(
+        cfg.audio_backend.clone(),
+        verba.platform.tool_exists("pw-record"),
+        verba.platform.tool_exists("ffmpeg"),
+        verba.platform.tool_exists("parec"),
+    )
+    if backend == "" {
+        verba.log.err("daemon: no audio recorder found (need pw-record, ffmpeg, or parec) - run: verba doctor")
+        return 3
+    }
+    let audio_path = verba.paths.current_audio_file()
+    let addr = std.sys.SocketAddr.parse("127.0.0.1:0") catch { std.Malformed { .. } => return 1 }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => return 1 }
+    let _ = try { std.sys.Net.set_nonblocking(listener, true)?; () } catch { std.sys.IoError { .. } => () }
+    let port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => 0u16 }
+    let port_path = verba.paths.port_file()
+    let _ = try { std.sys.Fs.write_atomic(port_path, std.bytes.of_str("$port"))?; () } catch { std.sys.IoError { .. } => () }
+    verba.log.event("daemon started port=$port backend=$backend session=$session provider=${cfg.provider} model=${cfg.model}")
+    let mode = verba.types.Mode.Idle
+    let _ = verba.state.write_state(verba.state.idle())
+    let recorder_pid: u64 = 0
+    let frame: u64 = 0
+    let last_done_ns: u64 = 0
+    while true {
+        let accepted: Option<std.os.Fd> = try { std.Option.Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => std.Option.None }
+        match accepted {
+            .None => {
+                if mode == .Listening {
+                    frame = frame + 1
+                    let data = read_audio(audio_path.clone())
+                    let spec = if data.len() > 44 {
+                        verba.spectrum.levels_from_pcm(data, cfg.spectrum_bars)
+                    } else {
+                        verba.spectrum.fake_wave(frame, cfg.spectrum_bars)
+                    }
+                    let _ = verba.state.write_state(verba.state.State { mode: .Listening, spectrum: spec, text: "", error: "" })
+                }
+                std.time.sleep(std.time.millis(90))
+            }
+            .Some(fd) => {
+                let raw = read_command(fd)
+                let cmdline = raw.trim().clone()
+                let response = handle_command(cmdline, cfg.clone(), session.clone(), backend.clone(), audio_path.clone(), mut mode, mut recorder_pid, mut frame, mut last_done_ns)
+                let _ = try { std.sys.Net.send(fd, std.bytes.of_str(response.clone()))?; () } catch { std.sys.IoError { .. } => () }
+                std.sys.Net.close_quiet(move fd)
+            }
+        }
+    }
+    std.sys.Net.close_quiet(move listener)
+    0
+}
+
+fn handle_command(
+    cmdline: str,
+    cfg: verba.config.Config,
+    session: str,
+    backend: str,
+    audio_path: str,
+    mut mode: verba.types.Mode,
+    mut recorder_pid: u64,
+    mut frame: u64,
+    mut last_done_ns: u64,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    if cmdline == "PING" {
+        return "OK ${verba.types.mode_name(mode)}"
+    }
+    if cmdline == "STATUS" {
+        return verba.types.mode_name(mode.clone())
+    }
+    if cmdline == "CANCEL" {
+        if mode == .Listening {
+            verba.log.event("cancel: stopping recorder pid=$recorder_pid")
+            verba.audio.stop_recorder(recorder_pid.clone())
+            recorder_pid = 0
+            mode = .Idle
+            let _ = verba.state.write_state(verba.state.idle())
+            return "OK cancelled"
+        }
+        return "OK idle"
+    }
+    if cmdline != "TOGGLE" {
+        verba.log.warn("unknown command: $cmdline")
+        return "ERR unknown-command"
+    }
+    // TOGGLE
+    if mode == .Transcribing {
+        return "BUSY transcribing"
+    }
+    if mode == .Listening {
+        verba.log.event("toggle: listening -> transcribing")
+        mode = .Transcribing
+        let _ = verba.state.write_state(verba.state.State { mode: .Transcribing, spectrum: "", text: "", error: "" })
+        verba.audio.stop_recorder(recorder_pid.clone())
+        recorder_pid = 0
+        let data = read_audio(audio_path.clone())
+        verba.log.info("recording stopped bytes=${data.len()}")
+        if data.len() < 1000 {
+            verba.log.err("recording too short (${data.len()} bytes) - nothing to transcribe")
+            mode = .Idle
+            last_done_ns = std.sys.Clock.now()
+            let _ = verba.state.write_state(verba.state.State { mode: .Error, spectrum: "", text: "", error: "recording too short" })
+            return "ERR empty-recording"
+        }
+        let wav = verba.audio.wrap_wav_if_raw(data.clone())
+        let upload_path = "${verba.paths.runtime_dir()}/upload.wav"
+        let uploaded = try { std.sys.Fs.write_atomic(upload_path.clone(), wav)?; true } catch { std.sys.IoError { .. } => false }
+        if !uploaded {
+            verba.log.err("failed to write upload wav")
+            mode = .Idle
+            last_done_ns = std.sys.Clock.now()
+            let _ = verba.state.write_state(verba.state.State { mode: .Error, spectrum: "", text: "", error: "audio write failed" })
+            return "ERR audio-write"
+        }
+        let api_key = verba.config.resolved_api_key(cfg.clone())
+        verba.log.info("transcribing via ${cfg.provider}/${cfg.model} ...")
+        let result = verba.stt.transcribe(cfg.clone(), upload_path.clone(), api_key.clone())
+        last_done_ns = std.sys.Clock.now()
+        match result {
+            .Ok(t) => {
+                let summary = verba.output.deliver(cfg.clone(), session.clone(), t.text.clone())
+                verba.log.info("transcribed in ${t.duration_ms}ms chars=${t.text.len()} via $summary")
+                mode = .Idle
+                let _ = verba.state.write_state(verba.state.idle())
+                "OK transcribed"
+            }
+            .Err(e) => {
+                verba.log.err("transcribe failed kind=${e.kind} status=${e.status}: ${e.message}")
+                mode = .Idle
+                let _ = verba.state.write_state(verba.state.State { mode: .Error, spectrum: "", text: "", error: e.message.clone() })
+                "ERR ${e.kind}"
+            }
+        }
+    } else {
+        // Idle -> Listening. Swallow a duplicate toggle queued during transcription.
+        let now = std.sys.Clock.now()
+        if last_done_ns != 0 && now > last_done_ns && now - last_done_ns < 700000000 {
+            verba.log.warn("toggle: ignoring duplicate toggle right after transcription")
+            return "BUSY just-finished"
+        }
+        let spec = verba.audio.spec_for(backend.clone(), audio_path.clone())
+        verba.log.event("toggle: idle -> listening recorder=${spec.program}")
+        let pid = verba.audio.start_recorder(spec.clone())
+        if pid == 0 {
+            verba.log.err("failed to start recorder ${spec.program}")
+            let _ = verba.state.write_state(verba.state.State { mode: .Error, spectrum: "", text: "", error: "recorder start failed" })
+            return "ERR recorder-start"
+        }
+        recorder_pid = pid
+        frame = 0
+        mode = .Listening
+        let _ = verba.state.write_state(verba.state.State { mode: .Listening, spectrum: verba.spectrum.idle_bars(cfg.spectrum_bars), text: "", error: "" })
+        "OK listening pid=$pid"
+    }
+}
