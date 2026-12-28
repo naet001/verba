@@ -36,8 +36,8 @@ pub fn is_valid_model(model: str) -> bool {
 
 // Returns "" when valid, otherwise a human-readable error.
 pub fn validate(cfg: Config) -> str {
-    if cfg.provider != "deepgram" {
-        return "unknown provider: ${cfg.provider} (known: deepgram)"
+    if !verba.stt.is_known(cfg.provider.clone()) {
+        return "unknown provider: ${cfg.provider} (known: ${std.text.join(verba.stt.known_providers(), ",")})"
     }
     if !is_valid_model(cfg.model) {
         return "invalid model: ${cfg.model} (choose nova-2 or nova-3)"
@@ -143,7 +143,7 @@ pub fn render_toml(cfg: Config) -> str {
     if cfg.api_key != "" {
         s.push("api_key = \"${cfg.api_key}\"\n")
     } else {
-        s.push("api_key_env = \"${cfg.api_key}_env\"\n")
+        s.push("api_key_env = \"${cfg.api_key_env}\"\n")
     }
     if cfg.language != "" {
         s.push("language = \"${cfg.language}\"\n")

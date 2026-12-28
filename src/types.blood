@@ -1,6 +1,6 @@
 namespace verba.types
 
-@derive(std.Eq)
+@derive(std.Eq, Copy)
 pub enum Mode {
     Idle,
     Listening,

@@ -159,32 +159,45 @@ pub fn apply_opts(base: verba.config.Config, opts: SetupOpts) -> verba.config.Co
     cfg
 }
 
-fn read_line() -> str needs { std.sys.Stdio } {
-    let acc = ""
-    while true {
-        let b = std.bytes.Bytes.with_capacity(1)
-        let n = std.sys.Stdio.read_in(mut b) catch { std.sys.IoError { .. } => break }
-        if n == 0 {
-            break
-        }
-        let view = b.view_of()
-        if view.len() == 0 {
-            break
-        }
-        let byte = view[0]
-        if byte == 10u8 {
-            break
-        }
-        if byte != 13u8 {
-            acc.push(std.text.from_scalar(byte.to_u32()))
-        }
-    }
-    acc
+pub struct LineReader {
+    pending: str,
+    eof: bool,
 }
 
-fn prompt(label: str, default: str) -> str needs { std.sys.Stdio } {
+fn lr_fill(mut lr: LineReader) needs { std.sys.Stdio } {
+    if lr.eof {
+        return
+    }
+    let b = std.bytes.Bytes.with_capacity(256)
+    let n = std.sys.Stdio.read_in(mut b) catch { std.sys.IoError { .. } => { lr.eof = true; return } }
+    if n == 0 {
+        lr.eof = true
+        return
+    }
+    lr.pending.push(std.text.from_utf8_lossy(b.view_of()))
+}
+
+fn read_line(mut lr: LineReader) -> str needs { std.sys.Stdio } {
+    while true {
+        let nl = lr.pending.find("\n") catch { NotFound { .. } => 18446744073709551615 }
+        if nl != 18446744073709551615 {
+            let line = lr.pending[0..nl].trim().clone()
+            lr.pending = lr.pending[nl + 1..lr.pending.len()].clone()
+            return line
+        }
+        if lr.eof {
+            let line = lr.pending.trim().clone()
+            lr.pending = ""
+            return line
+        }
+        lr_fill(mut lr)
+    }
+    ""
+}
+
+fn prompt(mut lr: LineReader, label: str, default: str) -> str needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("$label [$default]:")
-    let line = read_line().trim().clone()
+    let line = read_line(mut lr)
     if line == "" {
         default.clone()
     } else {
@@ -192,38 +205,39 @@ fn prompt(label: str, default: str) -> str needs { std.sys.Stdio } {
     }
 }
 
-fn prompt_yes(label: str, default: bool) -> bool needs { std.sys.Stdio } {
+fn prompt_yes(mut lr: LineReader, label: str, default: bool) -> bool needs { std.sys.Stdio } {
     let d = if default { "y" } else { "n" }
-    let a = prompt(label, d).lower()
+    let a = prompt(mut lr, label, d).lower()
     a == "y" || a == "yes" || a == "true" || a == "1"
 }
 
 fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) needs { std.sys.Stdio } {
     let cfg = base.clone()
+    let lr = LineReader { pending: "", eof: false }
     std.sys.Stdio.eprintln("verba setup - press Enter to accept the value in [brackets]")
-    cfg.provider = prompt("Provider (only deepgram today)", cfg.provider.clone())
+    cfg.provider = prompt(mut lr, "Provider (only deepgram today)", cfg.provider.clone())
     std.sys.Stdio.eprintln("Deepgram model: 1) nova-2   2) nova-3")
-    let mchoice = prompt("Model", "1")
+    let mchoice = prompt(mut lr, "Model", "1")
     if mchoice == "2" || mchoice == "nova-3" {
         cfg.model = "nova-3"
     } else {
         cfg.model = "nova-2"
     }
-    let envname = prompt("API key env var name", cfg.api_key_env.clone())
-    let direct = prompt("API key directly (blank = use env var)", "")
+    let envname = prompt(mut lr, "API key env var name", cfg.api_key_env.clone())
+    let direct = prompt(mut lr, "API key directly (blank = use env var)", "")
     if direct != "" {
         cfg.api_key = direct
     } else {
         cfg.api_key = ""
         cfg.api_key_env = envname
     }
-    cfg.audio_backend = prompt("Audio backend (auto|pipewire|pulse)", cfg.audio_backend.clone())
-    cfg.session_type = prompt("Session (auto|x11|wayland)", cfg.session_type.clone())
-    cfg.bar_target = prompt("Bar (auto|polybar|waybar|none)", cfg.bar_target.clone())
-    cfg.clipboard = prompt_yes("Copy transcript to clipboard?", cfg.clipboard)
-    cfg.autotype = prompt_yes("Auto-type transcript into focused window?", cfg.autotype)
-    cfg.language = prompt("Language code (blank = auto-detect)", cfg.language.clone())
-    let install = prompt_yes("Install systemd --user service for the daemon?", false)
+    cfg.audio_backend = prompt(mut lr, "Audio backend (auto|pipewire|pulse)", cfg.audio_backend.clone())
+    cfg.session_type = prompt(mut lr, "Session (auto|x11|wayland)", cfg.session_type.clone())
+    cfg.bar_target = prompt(mut lr, "Bar (auto|polybar|waybar|none)", cfg.bar_target.clone())
+    cfg.clipboard = prompt_yes(mut lr, "Copy transcript to clipboard?", cfg.clipboard)
+    cfg.autotype = prompt_yes(mut lr, "Auto-type transcript into focused window?", cfg.autotype)
+    cfg.language = prompt(mut lr, "Language code (blank = auto-detect)", cfg.language.clone())
+    let install = prompt_yes(mut lr, "Install systemd --user service for the daemon?", false)
     (cfg, install)
 }
 
@@ -262,7 +276,7 @@ fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.St
     ok
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let (opts, perr) = parse_setup_args(args.clone())
     if perr != "" {
         verba.log.err("setup: $perr")
