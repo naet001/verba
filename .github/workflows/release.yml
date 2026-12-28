@@ -40,9 +40,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist/scripts
-          cp verba README.md dist/
+          cp verba README.md LICENSE dist/
           cp scripts/install.sh dist/scripts/install.sh
-          tar -czf verba-linux-x86_64.tar.gz -C dist verba README.md scripts/install.sh
+          tar -czf verba-linux-x86_64.tar.gz -C dist verba README.md LICENSE scripts/install.sh
           sha256sum verba-linux-x86_64.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
