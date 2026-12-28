@@ -1,0 +1,274 @@
+namespace verba.audio
+
+pub struct RecSpec {
+    program: str,
+    args: str,
+}
+
+// args are joined with \x1f separators in `packed` form for easy testing;
+// build_command splits them back out.
+fn pack(parts: Vec<str>) -> str {
+    let s = ""
+    for p in parts {
+        if s != "" {
+            s.push("\x1f")
+        }
+        s.push(p)
+    }
+    s
+}
+
+pub fn split_packed(packed: str) -> Vec<str> {
+    let v = Vec.new()
+    if packed == "" {
+        return v
+    }
+    for p in packed.split("\x1f") {
+        v.push(p.clone())
+    }
+    v
+}
+
+pub fn pw_record_spec(path: str) -> RecSpec {
+    let args = Vec.new()
+    args.push("--rate")
+    args.push("16000")
+    args.push("--channels")
+    args.push("1")
+    args.push(path.clone())
+    RecSpec { program: "pw-record", args: pack(args) }
+}
+
+pub fn ffmpeg_pulse_spec(path: str) -> RecSpec {
+    let args = Vec.new()
+    args.push("-nostdin")
+    args.push("-y")
+    args.push("-f")
+    args.push("pulse")
+    args.push("-i")
+    args.push("default")
+    args.push("-ar")
+    args.push("16000")
+    args.push("-ac")
+    args.push("1")
+    args.push("-c:a")
+    args.push("pcm_s16le")
+    args.push(path.clone())
+    RecSpec { program: "ffmpeg", args: pack(args) }
+}
+
+pub fn parec_spec(path: str) -> RecSpec {
+    // sh redirect: parec writes raw s16le PCM to stdout, the shell sends it to the file.
+    let script = "exec parec --format=s16le --rate=16000 --channels=1 > $path"
+    let args = Vec.new()
+    args.push("-c")
+    args.push(script)
+    RecSpec { program: "sh", args: pack(args) }
+}
+
+// Resolve which recorder to use. Returns "", "pw-record", "ffmpeg", or "sh"(parec).
+pub fn resolve_program(backend: str, has_pw: bool, has_ffmpeg: bool, has_parec: bool) -> str {
+    if backend == "pipewire" {
+        if has_pw {
+            return "pw-record"
+        }
+        if has_ffmpeg {
+            return "ffmpeg"
+        }
+        return ""
+    }
+    if backend == "pulse" {
+        if has_parec {
+            return "sh"
+        }
+        if has_ffmpeg {
+            return "ffmpeg"
+        }
+        if has_pw {
+            return "pw-record"
+        }
+        return ""
+    }
+    // auto: PipeWire first, then Pulse fallbacks.
+    if has_pw {
+        return "pw-record"
+    }
+    if has_ffmpeg {
+        return "ffmpeg"
+    }
+    if has_parec {
+        return "sh"
+    }
+    ""
+}
+
+pub fn spec_for(program: str, path: str) -> RecSpec {
+    if program == "pw-record" {
+        return pw_record_spec(path)
+    }
+    if program == "ffmpeg" {
+        return ffmpeg_pulse_spec(path)
+    }
+    parec_spec(path)
+}
+
+pub fn build_command(spec: RecSpec) -> std.sys.Command {
+    let cmd = std.sys.command(spec.program.clone())
+    for a in split_packed(spec.args.clone()) {
+        cmd.args.push(a.clone())
+    }
+    cmd
+}
+
+// Start the recorder detached (own session) so the daemon can SIGINT it later
+// via its pid (graceful WAV finalization). Returns pid, or 0 on failure.
+pub fn start_recorder(spec: RecSpec) -> u64 needs { std.sys.Process } {
+    let cmd = build_command(spec)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return 0 }
+    let r = std.sys.IoChild.detach(move child)
+    match r {
+        .Ok(pid) => pid.to_u64(),
+        .Err(std.sys.IoDetachError { child, error }) => {
+            std.sys.IoChild.abort(move child)
+            0
+        }
+    }
+}
+
+fn run_quiet(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let ok = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } => return false, std.sys.Nonzero { .. } => return false }
+    ok.status == .Code { code: 0u8 }
+}
+
+fn pid_dead(pid: u64) -> bool needs { std.sys.Fs } {
+    let proc_path = "/proc/$pid/stat"
+    let exists = try { std.sys.Fs.exists(proc_path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return true
+    }
+    let content = std.sys.Fs.read_text(proc_path) catch { std.sys.IoError { .. } => return true, std.Malformed { .. } => return false }
+    // Field 3 (state) follows the parenthesised comm.
+    let close = content.rfind(")") catch { NotFound { .. } => return false }
+    if close + 2 >= content.len() {
+        return false
+    }
+    let state = content[close + 2..close + 3].clone()
+    state == "Z" || state == "X" || state == "x"
+}
+
+fn wait_dead(pid: u64, tries: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let mut_left = tries
+    while mut_left > 0 {
+        if pid_dead(pid.clone()) {
+            return true
+        }
+        std.time.sleep(std.time.millis(50))
+        mut_left = mut_left - 1
+    }
+    pid_dead(pid.clone())
+}
+
+// Gracefully stop a recorder pid: SIGINT, then SIGTERM, then SIGKILL.
+pub fn stop_recorder(pid: u64) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if pid == 0 {
+        return
+    }
+    let pid_s = "$pid"
+    let a1 = Vec.new()
+    a1.push("-INT")
+    a1.push(pid_s.clone())
+    let _ = run_quiet("kill", a1)
+    if wait_dead(pid.clone(), 40) {
+        return
+    }
+    let a2 = Vec.new()
+    a2.push("-TERM")
+    a2.push(pid_s.clone())
+    let _ = run_quiet("kill", a2)
+    if wait_dead(pid.clone(), 20) {
+        return
+    }
+    let a3 = Vec.new()
+    a3.push("-KILL")
+    a3.push(pid_s.clone())
+    let _ = run_quiet("kill", a3)
+}
+
+// Wrap raw s16le 16kHz mono PCM in a WAV header (no-op if already RIFF).
+pub fn wrap_wav_if_raw(data: Vec<u8>) -> Vec<u8> {
+    if data.len() >= 4 && (data.get_cloned(0) ?? 0) == 82u8 && (data.get_cloned(1) ?? 0) == 73u8 {
+        return data.clone()
+    }
+    // Build WAV header into a Bytes buffer, then append the PCM.
+    let header = std.bytes.Bytes.new()
+    header.push_str("RIFF")
+    header.push_u32_le((36 + data.len()).to_u32())
+    header.push_str("WAVE")
+    header.push_str("fmt ")
+    header.push_u32_le(16)
+    header.push_u16_le(1)
+    header.push_u16_le(1)
+    header.push_u32_le(16000)
+    header.push_u32_le(32000)
+    header.push_u16_le(2)
+    header.push_u16_le(16)
+    header.push_str("data")
+    header.push_u32_le(data.len().to_u32())
+    header.push_bytes(data)
+    std.bytes.Bytes.into_vec(move header)
+}
+
+test "resolve prefers pipewire in auto" {
+    assert resolve_program("auto", true, true, true) == "pw-record"
+    assert resolve_program("auto", false, true, true) == "ffmpeg"
+    assert resolve_program("auto", false, false, true) == "sh"
+    assert resolve_program("auto", false, false, false) == ""
+}
+
+test "resolve pulse prefers parec" {
+    assert resolve_program("pulse", true, true, true) == "sh"
+    assert resolve_program("pulse", true, false, false) == "pw-record"
+}
+
+test "resolve pipewire requires pw-record or ffmpeg" {
+    assert resolve_program("pipewire", false, false, true) == ""
+    assert resolve_program("pipewire", true, false, false) == "pw-record"
+}
+
+test "specs carry program and args" {
+    let s = pw_record_spec("/tmp/x.wav")
+    assert s.program == "pw-record"
+    assert split_packed(s.args).len() == 5
+    let f = ffmpeg_pulse_spec("/tmp/x.wav")
+    assert split_packed(f.args)[0] == "-nostdin"
+}
+
+test "wrap raw pcm adds riff header" {
+    let data = Vec.filled(100, 0u8)
+    let wav = wrap_wav_if_raw(data)
+    assert wav.len() == 144
+    assert (wav.get_cloned(0) ?? 0) == 82u8
+    assert (wav.get_cloned(1) ?? 0) == 73u8
+}
+
+test "wrap keeps existing wav" {
+    let data = Vec.new()
+    data.push(82u8)
+    data.push(73u8)
+    data.push(70u8)
+    data.push(70u8)
+    let wav = wrap_wav_if_raw(data.clone())
+    assert wav.len() == 4
+}

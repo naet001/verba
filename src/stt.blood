@@ -1,0 +1,175 @@
+namespace verba.stt
+
+pub struct Transcript {
+    text: str,
+    provider: str,
+    model: str,
+    duration_ms: u64,
+}
+
+pub struct SttError {
+    kind: str,
+    message: str,
+    status: u64,
+}
+
+pub fn err(kind: str, message: str, status: u64) -> SttError {
+    SttError { kind: kind.clone(), message: message.clone(), status: status }
+}
+
+pub fn known_providers() -> Vec<str> {
+    let v = Vec.new()
+    v.push("deepgram")
+    v
+}
+
+pub fn is_known(name: str) -> bool {
+    for p in known_providers() {
+        if p == name {
+            return true
+        }
+    }
+    false
+}
+
+// Unescape a JSON string body (the part between the quotes).
+pub fn json_unescape(body: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < body.len() {
+        let b = body.byte(i)
+        if b == 92u8 && i + 1 < body.len() {
+            let n = body.byte(i + 1)
+            if n == 110u8 {
+                out.push("\n")
+            } else if n == 116u8 {
+                out.push("\t")
+            } else if n == 114u8 {
+                out.push("\r")
+            } else if n == 47u8 {
+                out.push("/")
+            } else if n == 34u8 {
+                out.push("\"")
+            } else if n == 92u8 {
+                out.push("\\")
+            } else if n == 98u8 {
+                out.push("\x08")
+            } else if n == 102u8 {
+                out.push("\x0c")
+            } else if n == 117u8 && i + 5 < body.len() {
+                let hex = body[i + 2..i + 6].clone()
+                let code = std.num.parse_u64_radix(hex, 16) catch { std.Malformed { .. } => 32, std.Overflow { .. } => 32 }
+                if code < 1114112 && !(code >= 55296 && code < 57343) {
+                    out.push(std.text.from_scalar(code.to_u32()))
+                }
+                i = i + 6
+                continue
+            } else {
+                out.push(std.text.from_scalar(n.to_u32()))
+            }
+            i = i + 2
+            continue
+        }
+        let d = std.text.decode_char(body, i)
+        out.push(body[i..i + d.len].clone())
+        i = i + d.len
+    }
+    out
+}
+
+// Pull the first "transcript":"..." value out of a Deepgram-style response.
+pub fn extract_transcript(json: str) -> str {
+    let needle = "\"transcript\":\""
+    let start = json.find(needle) catch { NotFound { .. } => return "" }
+    let from = start + needle.len()
+    let body = ""
+    let i = from
+    while i < json.len() {
+        let b = json.byte(i)
+        if b == 92u8 && i + 1 < json.len() {
+            body.push(json[i..i + 2].clone())
+            i = i + 2
+            continue
+        }
+        if b == 34u8 {
+            break
+        }
+        let d = std.text.decode_char(json, i)
+        body.push(json[i..i + d.len].clone())
+        i = i + d.len
+    }
+    json_unescape(body.clone())
+}
+
+pub fn deepgram_url(model: str, language: str) -> str {
+    let base = "https://api.deepgram.com/v1/listen?model=$model&smart_format=true&punctuate=true"
+    if language == "" {
+        return base
+    }
+    "$base&language=$language"
+}
+
+fn snippet(s: str) -> str {
+    if s.len() <= 200 {
+        return s.clone()
+    }
+    s[0..200].clone()
+}
+
+// Transcribe a WAV file through the configured provider.
+// Only Deepgram is wired today; register new providers in this dispatch.
+pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { std.sys.Process } {
+    if api_key == "" {
+        return .Err { error: err("auth", "missing API key (set ${cfg.api_key_env} or run verba setup)", 0) }
+    }
+    if cfg.provider != "deepgram" {
+        return .Err { error: err("bad_request", "unknown provider: ${cfg.provider}", 0) }
+    }
+    let url = deepgram_url(cfg.model.clone(), cfg.language.clone())
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("-m")
+    cmd.args.push("120")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("Authorization: Token $api_key")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: audio/wav")
+    cmd.args.push("--data-binary")
+    cmd.args.push("@$audio_path")
+    cmd.args.push(url.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return .Err { error: err("network", "curl failed to run (is curl installed?)", 0) },
+        std.sys.Nonzero { output } => return .Err { error: err("network", "curl exited non-zero: ${snippet(output.stderr.clone())}", 0) },
+    }
+    let text = extract_transcript(out.stdout.clone())
+    if text.trim() == "" {
+        return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(out.stdout.clone())}", 0) }
+    }
+    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: out.elapsed_ms } }
+}
+
+test "extract transcript from deepgram-shaped json" {
+    let json = "{\"results\":{\"channels\":[{\"alternatives\":[{\"transcript\":\"hello world\",\"confidence\":0.9}]}]}}"
+    assert extract_transcript(json) == "hello world"
+}
+
+test "extract transcript handles escapes" {
+    let json = "{\"transcript\":\"say \\\"hi\\\"\\nnow\"}"
+    assert extract_transcript(json) == "say \"hi\"\nnow"
+}
+
+test "extract transcript missing is empty" {
+    assert extract_transcript("{}") == ""
+}
+
+test "known providers lists deepgram" {
+    assert is_known("deepgram")
+    assert !is_known("openai")
+}
+
+test "deepgram url includes model and language" {
+    assert deepgram_url("nova-3", "").contains("model=nova-3")
+    assert deepgram_url("nova-2", "en").contains("language=en")
+}

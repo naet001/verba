@@ -1,0 +1,121 @@
+namespace verba.output
+
+fn run_with_stdin(program: str, args: Vec<str>, text: str) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return false }
+    let wrote = try { std.sys.IoChild.write_all(mut child, std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.IoChild.close_stdin(mut child)
+    let result = try {
+        let exit = std.sys.IoChild.wait_within(mut child, 5000000000)?
+        match exit {
+            .Some(.Code { code: 0u8 }) => wrote,
+            .Some(_) => false,
+            .None => false,
+        }
+    } catch { std.sys.IoError { .. } => false }
+    // Consume the linear handle on every path (already exited or timed out).
+    std.sys.IoChild.abort(move child)
+    result
+}
+
+fn run_tool(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program.clone())
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    let ok = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } => return false, std.sys.Nonzero { .. } => return false }
+    ok.status == .Code { code: 0u8 }
+}
+
+pub fn clipboard_args(tool: str) -> Vec<str> {
+    let v = Vec.new()
+    if tool == "xclip" {
+        v.push("-selection")
+        v.push("clipboard")
+    }
+    if tool == "xsel" {
+        v.push("--clipboard")
+        v.push("--input")
+    }
+    v
+}
+
+pub fn autotype_args(tool: str, text: str) -> Vec<str> {
+    let v = Vec.new()
+    if tool == "xdotool" {
+        v.push("type")
+        v.push("--clearmodifiers")
+        v.push("--")
+        v.push(text.clone())
+    }
+    if tool == "wtype" {
+        v.push("--")
+        v.push(text.clone())
+    }
+    if tool == "ydotool" {
+        v.push("type")
+        v.push(text.clone())
+    }
+    v
+}
+
+// Deliver the transcript. Returns a summary like "clipboard+wrote last.txt".
+pub fn deliver(cfg: verba.config.Config, session: str, text: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let parts = Vec.new()
+    // Always persist the last transcript.
+    let last_path = verba.paths.last_transcript_file()
+    let saved = try { std.sys.Fs.write_atomic(last_path, std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
+    if saved {
+        parts.push("last.txt")
+    } else {
+        verba.log.err("output: failed to write last transcript")
+    }
+    if cfg.clipboard {
+        let tool = verba.platform.first_available(verba.platform.clipboard_candidates(session.clone()))
+        if tool == "" {
+            verba.log.err("output: clipboard enabled but no wl-copy/xclip/xsel found")
+            parts.push("clipboard-missing")
+        } else if run_with_stdin(tool.clone(), clipboard_args(tool.clone()), text.clone()) {
+            parts.push("clipboard($tool)")
+        } else {
+            verba.log.err("output: clipboard tool $tool failed")
+            parts.push("clipboard-failed")
+        }
+    }
+    if cfg.autotype {
+        let tool = verba.platform.first_available(verba.platform.autotype_candidates(session.clone()))
+        if tool == "" {
+            verba.log.err("output: autotype enabled but no wtype/ydotool/xdotool found")
+            parts.push("autotype-missing")
+        } else if run_tool(tool.clone(), autotype_args(tool.clone(), text.clone())) {
+            parts.push("autotype($tool)")
+        } else {
+            verba.log.err("output: autotype tool $tool failed")
+            parts.push("autotype-failed")
+        }
+    }
+    std.text.join(parts, "+")
+}
+
+test "clipboard args per tool" {
+    assert clipboard_args("wl-copy").len() == 0
+    assert clipboard_args("xclip").len() == 2
+    assert clipboard_args("xsel")[0] == "--clipboard"
+}
+
+test "autotype args per tool" {
+    assert autotype_args("wtype", "hi")[1] == "hi"
+    assert autotype_args("ydotool", "hi")[0] == "type"
+    assert autotype_args("xdotool", "hi")[0] == "type"
+}
