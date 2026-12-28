@@ -58,6 +58,9 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
         std.sys.Stdio.eprintln("[info] recorder program: $backend")
     }
     failures = failures + report(verba.platform.tool_exists("curl"), "curl (used for the Deepgram request)")
+    if cfg.audio_encode != "none" {
+        failures = failures + report(verba.platform.tool_exists("ffmpeg"), "ffmpeg (audio encode=${cfg.audio_encode})")
+    }
     if cfg.clipboard {
         let tool = verba.platform.first_available(verba.platform.clipboard_candidates(session.clone()))
         failures = failures + report(tool != "", "clipboard tool for $session${if tool == "" { "" } else { ": $tool" }}")

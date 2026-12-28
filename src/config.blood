@@ -6,6 +6,7 @@ pub struct Config {
     api_key_env: str,
     api_key: str,
     audio_backend: str,
+    audio_encode: str,
     clipboard: bool,
     autotype: bool,
     bar_target: str,
@@ -21,6 +22,7 @@ pub fn defaults() -> Config {
         api_key_env: "DEEPGRAM_API_KEY",
         api_key: "",
         audio_backend: "auto",
+        audio_encode: "none",
         clipboard: true,
         autotype: false,
         bar_target: "auto",
@@ -44,6 +46,9 @@ pub fn validate(cfg: Config) -> str {
     }
     if cfg.audio_backend != "auto" && cfg.audio_backend != "pipewire" && cfg.audio_backend != "pulse" {
         return "invalid audio backend: ${cfg.audio_backend} (auto|pipewire|pulse)"
+    }
+    if cfg.audio_encode != "none" && cfg.audio_encode != "opus" && cfg.audio_encode != "flac" {
+        return "invalid audio encode: ${cfg.audio_encode} (none|opus|flac)"
     }
     if cfg.bar_target != "auto" && cfg.bar_target != "polybar" && cfg.bar_target != "waybar" && cfg.bar_target != "none" {
         return "invalid bar target: ${cfg.bar_target} (auto|polybar|waybar|none)"
@@ -92,6 +97,9 @@ fn apply_kv(mut cfg: Config, key: str, value: str) {
     }
     if key == "audio_backend" || key == "audio.backend" {
         cfg.audio_backend = v.clone()
+    }
+    if key == "audio_encode" || key == "audio.encode" {
+        cfg.audio_encode = v.clone()
     }
     if key == "clipboard" || key == "output.clipboard" {
         cfg.clipboard = parse_bool(v)
@@ -150,6 +158,7 @@ pub fn render_toml(cfg: Config) -> str {
     }
     s.push("\n[audio]\n")
     s.push("backend = \"${cfg.audio_backend}\"\n")
+    s.push("encode = \"${cfg.audio_encode}\"\n")
     s.push("\n[output]\n")
     s.push("clipboard = ${cfg.clipboard}\n")
     s.push("autotype = ${cfg.autotype}\n")
@@ -254,4 +263,14 @@ test "render/parse preserves a stored api_key" {
     cfg.api_key = "stored-secret"
     let parsed = parse_toml(render_toml(cfg))
     assert parsed.api_key == "stored-secret"
+}
+
+test "audio encode validates and round-trips" {
+    let cfg = defaults()
+    cfg.audio_encode = "opus"
+    assert validate(cfg.clone()) == ""
+    let parsed = parse_toml(render_toml(cfg.clone()))
+    assert parsed.audio_encode == "opus"
+    cfg.audio_encode = "bogus"
+    assert validate(cfg.clone()) != ""
 }

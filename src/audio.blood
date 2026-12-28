@@ -230,6 +230,56 @@ pub fn wrap_wav_if_raw(data: Vec<u8>) -> Vec<u8> {
     std.bytes.Bytes.into_vec(move header)
 }
 
+pub fn encode_output_path(input_path: str, format: str) -> str {
+    if format == "opus" {
+        return "$input_path.opus"
+    }
+    if format == "flac" {
+        return "$input_path.flac"
+    }
+    input_path.clone()
+}
+
+pub fn encode_args(input_path: str, output_path: str, format: str) -> Vec<str> {
+    let v = Vec.new()
+    if format == "opus" {
+        v.push("-y")
+        v.push("-i")
+        v.push(input_path.clone())
+        v.push("-c:a")
+        v.push("libopus")
+        v.push("-b:a")
+        v.push("16k")
+        v.push("-vbr")
+        v.push("on")
+        v.push(output_path.clone())
+    }
+    if format == "flac" {
+        v.push("-y")
+        v.push("-i")
+        v.push(input_path.clone())
+        v.push("-c:a")
+        v.push("flac")
+        v.push(output_path.clone())
+    }
+    v
+}
+
+// Re-encode WAV to a smaller upload format with ffmpeg. Falls back to the
+// original WAV path on any failure (missing ffmpeg, encode error).
+pub fn encode_for_upload(format: str, input_path: str) -> str needs { std.sys.Process } {
+    if format != "opus" && format != "flac" {
+        return input_path.clone()
+    }
+    let output_path = encode_output_path(input_path.clone(), format.clone())
+    let args = encode_args(input_path.clone(), output_path.clone(), format.clone())
+    if run_quiet("ffmpeg", args) {
+        output_path
+    } else {
+        input_path.clone()
+    }
+}
+
 test "resolve prefers pipewire in auto" {
     assert resolve_program("auto", true, true, true) == "pw-record"
     assert resolve_program("auto", false, true, true) == "ffmpeg"
@@ -271,4 +321,15 @@ test "wrap keeps existing wav" {
     data.push(70u8)
     let wav = wrap_wav_if_raw(data.clone())
     assert wav.len() == 4
+}
+
+test "encode args for opus and flac" {
+    let opus = encode_args("a.wav", "a.wav.opus", "opus")
+    assert opus.len() == 10
+    assert opus[4] == "libopus"
+    let flac = encode_args("a.wav", "a.wav.flac", "flac")
+    assert flac.len() == 6
+    assert encode_args("a.wav", "a.wav", "none").len() == 0
+    assert encode_output_path("a.wav", "none") == "a.wav"
+    assert encode_output_path("a.wav", "opus") == "a.wav.opus"
 }

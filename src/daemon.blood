@@ -135,14 +135,26 @@ fn handle_command(
             let _ = verba.state.write_state(verba.state.State { mode: .Error, spectrum: "", text: "", error: "audio write failed" })
             return "ERR audio-write"
         }
+        let send_path = if cfg.audio_encode != "none" {
+            let enc = verba.audio.encode_for_upload(cfg.audio_encode.clone(), upload_path.clone())
+            if enc != upload_path {
+                verba.log.info("encoded audio ${cfg.audio_encode} -> $enc")
+            } else {
+                verba.log.warn("audio encode (${cfg.audio_encode}) failed; uploading WAV")
+            }
+            enc
+        } else {
+            upload_path.clone()
+        }
         let api_key = verba.config.resolved_api_key(cfg.clone())
         verba.log.info("transcribing via ${cfg.provider}/${cfg.model} ...")
-        let result = verba.stt.transcribe(cfg.clone(), upload_path.clone(), api_key.clone())
+        let result = verba.stt.transcribe(cfg.clone(), send_path.clone(), api_key.clone())
         last_done_ns = std.sys.Clock.now()
         match result {
             .Ok(t) => {
                 let summary = verba.output.deliver(cfg.clone(), session.clone(), t.text.clone())
-                verba.log.info("transcribed in ${t.duration_ms}ms chars=${t.text.len()} via $summary")
+                let timing_note = if t.timing == "" { "" } else { " curl[${t.timing}]" }
+                verba.log.info("transcribed in ${t.duration_ms}ms chars=${t.text.len()} via $summary$timing_note")
                 mode = .Idle
                 let _ = verba.state.write_state(verba.state.idle())
                 "OK transcribed"

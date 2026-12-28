@@ -5,6 +5,7 @@ pub struct Transcript {
     provider: str,
     model: str,
     duration_ms: u64,
+    timing: str,
 }
 
 pub struct SttError {
@@ -101,6 +102,27 @@ pub fn extract_transcript(json: str) -> str {
     json_unescape(body.clone())
 }
 
+pub fn mime_type(path: str) -> str {
+    if path.ends_with(".opus") {
+        return "audio/opus"
+    }
+    if path.ends_with(".flac") {
+        return "audio/flac"
+    }
+    if path.ends_with(".mp3") {
+        return "audio/mpeg"
+    }
+    "audio/wav"
+}
+
+// Split curl's -w timing trailer off the response body.
+// Returns (body, timing) where timing is "" when no trailer is present.
+pub fn split_timing(stdout: str) -> (str, str) {
+    let marker = "\n__VERBA_TIMING__ "
+    let idx = stdout.find(marker) catch { NotFound { .. } => return (stdout.clone(), "") }
+    (stdout[0..idx].clone(), stdout[idx + marker.len()..stdout.len()].trim().clone())
+}
+
 pub fn deepgram_url(model: str, language: str) -> str {
     let base = "https://api.deepgram.com/v1/listen?model=$model&smart_format=true&punctuate=true"
     if language == "" {
@@ -135,7 +157,9 @@ pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str) -> Re
     cmd.args.push("-H")
     cmd.args.push("Authorization: Token $api_key")
     cmd.args.push("-H")
-    cmd.args.push("Content-Type: audio/wav")
+    cmd.args.push("Content-Type: ${mime_type(audio_path.clone())}")
+    cmd.args.push("-w")
+    cmd.args.push("\n__VERBA_TIMING__ dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total} up=%{size_upload} down=%{size_download} code=%{http_code}")
     cmd.args.push("--data-binary")
     cmd.args.push("@$audio_path")
     cmd.args.push(url.clone())
@@ -143,11 +167,12 @@ pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str) -> Re
         std.sys.IoError { .. } => return .Err { error: err("network", "curl failed to run (is curl installed?)", 0) },
         std.sys.Nonzero { output } => return .Err { error: err("network", "curl exited non-zero: ${snippet(output.stderr.clone())}", 0) },
     }
-    let text = extract_transcript(out.stdout.clone())
+    let (body, timing) = split_timing(out.stdout.clone())
+    let text = extract_transcript(body.clone())
     if text.trim() == "" {
-        return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(out.stdout.clone())}", 0) }
+        return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(body.clone())}", 0) }
     }
-    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: out.elapsed_ms } }
+    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: out.elapsed_ms, timing: timing.clone() } }
 }
 
 test "extract transcript from deepgram-shaped json" {
@@ -172,4 +197,19 @@ test "known providers lists deepgram" {
 test "deepgram url includes model and language" {
     assert deepgram_url("nova-3", "").contains("model=nova-3")
     assert deepgram_url("nova-2", "en").contains("language=en")
+}
+
+test "split_timing separates body and trailer" {
+    let (body, timing) = split_timing("{\"transcript\":\"hi\"}\n__VERBA_TIMING__ dns=0.1 total=1.2 code=200")
+    assert body == "{\"transcript\":\"hi\"}"
+    assert timing.contains("total=1.2")
+    let (b2, t2) = split_timing("{}")
+    assert b2 == "{}"
+    assert t2 == ""
+}
+
+test "mime type by extension" {
+    assert mime_type("a.wav") == "audio/wav"
+    assert mime_type("a.wav.opus") == "audio/opus"
+    assert mime_type("a.flac") == "audio/flac"
 }

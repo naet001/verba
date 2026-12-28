@@ -11,6 +11,7 @@ pub struct SetupOpts {
     api_key: str,
     api_key_env: str,
     audio: str,
+    encode: str,
     clipboard: str,
     autotype: str,
     bar: str,
@@ -30,6 +31,7 @@ fn empty_opts() -> SetupOpts {
         api_key: "",
         api_key_env: "",
         audio: "",
+        encode: "",
         clipboard: "",
         autotype: "",
         bar: "",
@@ -70,7 +72,7 @@ pub fn parse_setup_args(args: Vec<str>) -> (SetupOpts, str) {
         let value = ""
         if has_inline {
             value = inline_val.clone()
-        } else if flag == "--provider" || flag == "--model" || flag == "--api-key" || flag == "--api-key-env" || flag == "--audio" || flag == "--clipboard" || flag == "--autotype" || flag == "--bar" || flag == "--bar-target" || flag == "--session" || flag == "--language" || flag == "--config" {
+        } else if flag == "--provider" || flag == "--model" || flag == "--api-key" || flag == "--api-key-env" || flag == "--audio" || flag == "--encode" || flag == "--clipboard" || flag == "--autotype" || flag == "--bar" || flag == "--bar-target" || flag == "--session" || flag == "--language" || flag == "--config" {
             if i + 1 >= args.len() {
                 return (opts, "missing value for $flag")
             }
@@ -97,6 +99,8 @@ pub fn parse_setup_args(args: Vec<str>) -> (SetupOpts, str) {
             opts.api_key_env = value.clone()
         } else if flag == "--audio" {
             opts.audio = value.clone()
+        } else if flag == "--encode" {
+            opts.encode = value.clone()
         } else if flag == "--clipboard" {
             if !is_onoff(value.clone()) {
                 return (opts, "invalid --clipboard value: $value (on|off)")
@@ -140,6 +144,9 @@ pub fn apply_opts(base: verba.config.Config, opts: SetupOpts) -> verba.config.Co
     }
     if opts.audio != "" {
         cfg.audio_backend = opts.audio.clone()
+    }
+    if opts.encode != "" {
+        cfg.audio_encode = opts.encode.clone()
     }
     if opts.clipboard != "" {
         cfg.clipboard = parse_flag_onoff(opts.clipboard.lower())
@@ -229,6 +236,7 @@ fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) ne
         cfg.api_key = direct
     }
     cfg.audio_backend = prompt(mut lr, "Audio backend (auto|pipewire|pulse)", cfg.audio_backend.clone())
+    cfg.audio_encode = prompt(mut lr, "Upload encoding (none|opus|flac)", cfg.audio_encode.clone())
     cfg.session_type = prompt(mut lr, "Session (auto|x11|wayland)", cfg.session_type.clone())
     cfg.bar_target = prompt(mut lr, "Bar (auto|polybar|waybar|none)", cfg.bar_target.clone())
     cfg.clipboard = prompt_yes(mut lr, "Copy transcript to clipboard?", cfg.clipboard)
@@ -317,7 +325,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     let (opts, perr) = parse_setup_args(args.clone())
     if perr != "" {
         verba.log.err("setup: $perr")
-        std.sys.Stdio.eprintln("usage: verba setup [--non-interactive] [--dry-run] [--provider deepgram] [--model nova-2|nova-3] [--api-key-env VAR] [--audio auto|pipewire|pulse] [--clipboard on|off] [--autotype on|off] [--bar auto|polybar|waybar|none] [--session auto|x11|wayland] [--install-service]")
+        std.sys.Stdio.eprintln("usage: verba setup [--non-interactive] [--dry-run] [--provider deepgram] [--model nova-2|nova-3] [--api-key-env VAR] [--audio auto|pipewire|pulse] [--encode none|opus|flac] [--clipboard on|off] [--autotype on|off] [--bar auto|polybar|waybar|none] [--session auto|x11|wayland] [--install-service]")
         return 2
     }
     let base = verba.config.load_default()
@@ -348,7 +356,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
         return 4
     }
     verba.log.info("setup: wrote config to $path")
-    std.sys.Stdio.eprintln("provider=${cfg.provider} model=${cfg.model} audio=${cfg.audio_backend} clipboard=${cfg.clipboard} autotype=${cfg.autotype} bar=${cfg.bar_target} session=${cfg.session_type}")
+    std.sys.Stdio.eprintln("provider=${cfg.provider} model=${cfg.model} audio=${cfg.audio_backend} encode=${cfg.audio_encode} clipboard=${cfg.clipboard} autotype=${cfg.autotype} bar=${cfg.bar_target} session=${cfg.session_type}")
     if install {
         let exe = verba.platform.absolute_exe_path()
         if !install_service(exe) {
@@ -433,4 +441,15 @@ test "service unit uses absolute paths without specifiers" {
 test "service unit quotes paths with spaces" {
     let u = service_unit("/home/u/my bin/verba", "/home/u/.local/state/verba/verba.log")
     assert u.contains("ExecStart=\"/home/u/my bin/verba\" daemon")
+}
+
+test "parse encode flag" {
+    let args = Vec.new()
+    args.push("--encode")
+    args.push("opus")
+    let (opts, err) = parse_setup_args(args)
+    assert err == ""
+    assert opts.encode == "opus"
+    let cfg = apply_opts(verba.config.defaults(), opts)
+    assert cfg.audio_encode == "opus"
 }
