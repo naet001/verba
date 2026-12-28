@@ -83,11 +83,16 @@ does not manage keybinds.
 
 ```ini
 [module/verba]
-type = "custom/script"
-exec = verba status --polybar
+type = custom/script
+exec = verba status --polybar --follow
 tail = true
 click-left = verba toggle
+click-right = verba cancel
 ```
+
+Full drop-in examples — placement, click actions, and Waybar per-state
+styling — live in [`examples/`](examples/) (`polybar.ini`, `waybar.jsonc`,
+`waybar-style.css`).
 
 States: listening → spectrum bars, transcribing → `STT…`, error → `ERR`,
 idle → empty.
@@ -102,7 +107,11 @@ provider errors) are logged with the cause. Successful transcriptions also
 log a curl timing breakdown (`curl[dns=… connect=… tls=… ttfb=… total=…
 up=… down=… code=…]`) so you can see whether latency is DNS/connect/TLS,
 upload, or provider-side. Set `[audio] encode = "opus"` (or `"flac"`) to
-re-encode before upload when bandwidth-bound; `scripts/bench.sh` measures
+re-encode before upload when bandwidth-bound. The daemon caches the
+resolved Deepgram IP for 5 minutes and passes `--resolve` to curl, so
+warm toggles skip DNS entirely (a slow nameserver otherwise adds ~5s
+to some requests); on a network failure it retries once with normal
+DNS. `scripts/bench.sh` measures
 end-to-end stop→transcript latency so you can A/B it.
 
 ## Providers
