@@ -197,9 +197,71 @@ fn snippet(s: str) -> str {
     s[0..200].clone()
 }
 
-// Transcribe a WAV file through the configured provider.
+pub fn is_transport_kind(kind: str) -> bool {
+    kind == "network" || kind == "dns" || kind == "tls" || kind == "timeout" || kind == "connect"
+}
+
+// Transcribe through the configured provider.
 // Only Deepgram is wired today; register new providers in this dispatch.
-pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str, resolve_ip: str) -> Result<Transcript, SttError> needs { std.sys.Process } {
+// transport=http uses a pooled persistent HTTPS connection (via http.Client);
+// transport failures there fall back to the curl implementation.
+pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str, resolve_ip: str) -> Result<Transcript, SttError> needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if cfg.transport == "http" {
+        let r = transcribe_http(cfg.clone(), audio_path.clone(), api_key.clone())
+        match r {
+            .Ok(tv) => return .Ok { value: tv },
+            .Err(e) => {
+                if is_transport_kind(e.kind.clone()) {
+                    verba.log.warn("http transport failed (${e.kind}: ${e.message}); falling back to curl")
+                    return transcribe_curl(cfg.clone(), audio_path.clone(), api_key.clone(), resolve_ip.clone())
+                }
+                return .Err { error: e }
+            }
+        }
+    }
+    transcribe_curl(cfg.clone(), audio_path.clone(), api_key.clone(), resolve_ip.clone())
+}
+
+fn transcribe_http(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let data = std.sys.Fs.read(audio_path.clone()) catch { std.sys.IoError { .. } => return .Err { error: err("network", "failed to read audio file", 0) } }
+    let timer = std.time.Timer.start()
+    let url = deepgram_url(cfg.model.clone(), cfg.language.clone())
+    let req0 = http.ClientRequest.post(url.clone())
+    let req1 = req0.with_header("Authorization", "Token $api_key") catch { _ => return .Err { error: err("bad_request", "invalid Authorization header", 0) } }
+    let req2 = req1.with_header("Content-Type", mime_type(audio_path.clone())) catch { _ => return .Err { error: err("bad_request", "invalid Content-Type header", 0) } }
+    let req3 = req2.with_timeout(http.ClientTimeout { connect_ms: 10000, headers_ms: 30000, total_ms: 120000, idle_ms: 30000 })
+    let req = req3.with_bytes_body(data.clone())
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { kind, .. } => {
+            let k = match kind {
+                .Dns { .. } => "dns",
+                .Tls { .. } => "tls",
+                .Timeout { .. } => "timeout",
+                .Connect { .. } => "connect",
+                _ => "network",
+            }
+            return .Err { error: err(k, "http request failed: $kind", 0) }
+        },
+        http.ClientError.Response { status, body, .. } => {
+            let text_body = std.text.from_utf8_lossy(body.view_of()).clone()
+            let k = if status == 401 || status == 403 { "auth" } else { "server" }
+            return .Err { error: err(k, "provider HTTP $status: ${snippet(text_body.clone())}", status.to_u64()) }
+        },
+    }
+    let elapsed = std.time.Timer.elapsed_ms(timer)
+    let body_text = std.text.from_utf8_lossy(resp.body.view_of()).clone()
+    if !resp.is_ok() {
+        let k = if resp.status == 401 || resp.status == 403 { "auth" } else { "server" }
+        return .Err { error: err(k, "provider HTTP ${resp.status}: ${snippet(body_text.clone())}", resp.status.to_u64()) }
+    }
+    let text = extract_transcript(body_text.clone())
+    if text.trim() == "" {
+        return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(body_text.clone())}", resp.status.to_u64()) }
+    }
+    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: elapsed, timing: "http[total=${elapsed}ms up=${data.len()} code=${resp.status}]" } }
+}
+
+fn transcribe_curl(cfg: verba.config.Config, audio_path: str, api_key: str, resolve_ip: str) -> Result<Transcript, SttError> needs { std.sys.Process } {
     if api_key == "" {
         return .Err { error: err("auth", "missing API key (set ${cfg.api_key_env} or run verba setup)", 0) }
     }
@@ -236,7 +298,8 @@ pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str, resol
     if text.trim() == "" {
         return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(body.clone())}", 0) }
     }
-    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: out.elapsed_ms, timing: timing.clone() } }
+    let timing_label = if timing == "" { "" } else { "curl[$timing]" }
+    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: out.elapsed_ms, timing: timing_label.clone() } }
 }
 
 test "extract transcript from deepgram-shaped json" {

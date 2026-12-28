@@ -7,6 +7,7 @@ pub struct Config {
     api_key: str,
     audio_backend: str,
     audio_encode: str,
+    transport: str,
     clipboard: bool,
     autotype: bool,
     bar_target: str,
@@ -23,6 +24,7 @@ pub fn defaults() -> Config {
         api_key: "",
         audio_backend: "auto",
         audio_encode: "none",
+        transport: "http",
         clipboard: true,
         autotype: false,
         bar_target: "auto",
@@ -46,6 +48,9 @@ pub fn validate(cfg: Config) -> str {
     }
     if cfg.audio_backend != "auto" && cfg.audio_backend != "pipewire" && cfg.audio_backend != "pulse" {
         return "invalid audio backend: ${cfg.audio_backend} (auto|pipewire|pulse)"
+    }
+    if cfg.transport != "http" && cfg.transport != "curl" {
+        return "invalid transport: ${cfg.transport} (http|curl)"
     }
     if cfg.audio_encode != "none" && cfg.audio_encode != "opus" && cfg.audio_encode != "flac" {
         return "invalid audio encode: ${cfg.audio_encode} (none|opus|flac)"
@@ -101,6 +106,9 @@ fn apply_kv(mut cfg: Config, key: str, value: str) {
     if key == "audio_encode" || key == "audio.encode" {
         cfg.audio_encode = v.clone()
     }
+    if key == "transport" || key == "provider.transport" || key == "deepgram.transport" || key == "provider.deepgram.transport" {
+        cfg.transport = v.clone()
+    }
     if key == "clipboard" || key == "output.clipboard" {
         cfg.clipboard = parse_bool(v)
     }
@@ -148,6 +156,7 @@ pub fn render_toml(cfg: Config) -> str {
     s.push("name = \"${cfg.provider}\"\n")
     s.push("model = \"${cfg.model}\"\n")
     s.push("\n[provider.deepgram]\n")
+    s.push("transport = \"${cfg.transport}\"\n")
     if cfg.api_key != "" {
         s.push("api_key = \"${cfg.api_key}\"\n")
     } else {
