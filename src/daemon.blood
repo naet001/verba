@@ -63,7 +63,8 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
             .Some(fd) => {
                 let raw = read_command(fd)
                 let cmdline = raw.trim().clone()
-                let response = handle_command(cmdline, cfg.clone(), session.clone(), backend.clone(), audio_path.clone(), mut mode, mut recorder_pid, mut frame, mut last_done_ns)
+                let cfg_now = verba.config.load_default()
+                let response = handle_command(cmdline, cfg_now.clone(), session.clone(), backend.clone(), audio_path.clone(), mut mode, mut recorder_pid, mut frame, mut last_done_ns)
                 let _ = try { std.sys.Net.send(fd, std.bytes.of_str(response.clone()))?; () } catch { std.sys.IoError { .. } => () }
                 std.sys.Net.close_quiet(move fd)
             }

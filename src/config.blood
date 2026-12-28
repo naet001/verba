@@ -78,16 +78,16 @@ fn apply_kv(mut cfg: Config, key: str, value: str) {
     if key == "provider" || key == "provider.name" {
         cfg.provider = v.clone()
     }
-    if key == "model" || key == "provider.model" || key == "deepgram.model" {
+    if key == "model" || key == "provider.model" || key == "deepgram.model" || key == "provider.deepgram.model" {
         cfg.model = v.clone()
     }
-    if key == "api_key_env" || key == "provider.api_key_env" || key == "deepgram.api_key_env" {
+    if key == "api_key_env" || key == "provider.api_key_env" || key == "deepgram.api_key_env" || key == "provider.deepgram.api_key_env" {
         cfg.api_key_env = v.clone()
     }
-    if key == "api_key" || key == "provider.api_key" || key == "deepgram.api_key" {
+    if key == "api_key" || key == "provider.api_key" || key == "deepgram.api_key" || key == "provider.deepgram.api_key" {
         cfg.api_key = v.clone()
     }
-    if key == "language" || key == "provider.language" || key == "deepgram.language" {
+    if key == "language" || key == "provider.language" || key == "deepgram.language" || key == "provider.deepgram.language" {
         cfg.language = v.clone()
     }
     if key == "audio_backend" || key == "audio.backend" {
@@ -226,4 +226,32 @@ test "unknown provider is invalid" {
     let cfg = defaults()
     cfg.provider = "openai"
     assert validate(cfg) != ""
+}
+
+test "provider.deepgram section keys are parsed" {
+    let content = "[provider]\nname = \"deepgram\"\nmodel = \"nova-3\"\n\n[provider.deepgram]\napi_key_env = \"CUSTOM_KEY\"\nlanguage = \"en\"\n"
+    let parsed = parse_toml(content)
+    assert parsed.api_key_env == "CUSTOM_KEY"
+    assert parsed.language == "en"
+    assert parsed.model == "nova-3"
+}
+
+test "stored api_key under provider.deepgram is parsed" {
+    let content = "[provider.deepgram]\napi_key = \"secret123\"\n"
+    let parsed = parse_toml(content)
+    assert parsed.api_key == "secret123"
+}
+
+test "render/parse preserves a custom api_key_env name" {
+    let cfg = defaults()
+    cfg.api_key_env = "MY_SECRET"
+    let parsed = parse_toml(render_toml(cfg))
+    assert parsed.api_key_env == "MY_SECRET"
+}
+
+test "render/parse preserves a stored api_key" {
+    let cfg = defaults()
+    cfg.api_key = "stored-secret"
+    let parsed = parse_toml(render_toml(cfg))
+    assert parsed.api_key == "stored-secret"
 }

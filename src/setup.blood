@@ -223,13 +223,10 @@ fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) ne
     } else {
         cfg.model = "nova-2"
     }
-    let envname = prompt(mut lr, "API key env var name", cfg.api_key_env.clone())
-    let direct = prompt(mut lr, "API key directly (blank = use env var)", "")
+    let key_label = if cfg.api_key != "" { "API key (blank = keep existing)" } else { "API key (blank = use env var)" }
+    let direct = prompt(mut lr, key_label, "")
     if direct != "" {
         cfg.api_key = direct
-    } else {
-        cfg.api_key = ""
-        cfg.api_key_env = envname
     }
     cfg.audio_backend = prompt(mut lr, "Audio backend (auto|pipewire|pulse)", cfg.audio_backend.clone())
     cfg.session_type = prompt(mut lr, "Session (auto|x11|wayland)", cfg.session_type.clone())
