@@ -10,6 +10,31 @@ fn report(ok: bool, label: str) -> u64 needs { std.sys.Stdio } {
     }
 }
 
+pub fn unit_path() -> str needs { std.sys.Env } {
+    "${verba.paths.home_dir()}/.config/systemd/user/verba.service"
+}
+
+// Returns (ok, detail). ok=true when there is no unit or it verifies clean.
+pub fn check_unit(path: str) -> (bool, str) needs { std.sys.Fs, std.sys.Process } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return (true, "not installed")
+    }
+    let cmd = std.sys.command("systemd-analyze")
+    cmd.args.push("--user")
+    cmd.args.push("verify")
+    cmd.args.push(path.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return (true, "systemd-analyze unavailable, skipped"),
+        std.sys.Nonzero { output } => return (false, "${output.stderr}${output.stdout}"),
+    }
+    if out.status == (.Code { code: 0u8 }) {
+        (true, "valid")
+    } else {
+        (false, "${out.stderr}${out.stdout}")
+    }
+}
+
 pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net } {
     let failures: u64 = 0
     let path = verba.paths.config_file()
@@ -40,6 +65,13 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
     if cfg.autotype {
         let tool = verba.platform.first_available(verba.platform.autotype_candidates(session.clone()))
         failures = failures + report(tool != "", "autotype tool for $session${if tool == "" { "" } else { ": $tool" }}")
+    }
+    let upath = unit_path()
+    let (uok, udetail) = check_unit(upath.clone())
+    if udetail == "not installed" {
+        std.sys.Stdio.eprintln("[info] systemd user unit not installed (optional; setup --install-service)")
+    } else {
+        failures = failures + report(uok, "systemd user unit at ${upath}${if uok { " is valid" } else { " is INVALID: ${udetail.trim()} (regenerate with: verba setup --install-service)" }}")
     }
     if verba.client.ping() {
         std.sys.Stdio.eprintln("[ok] daemon is running")
