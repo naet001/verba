@@ -135,6 +135,41 @@ stay untouched.
 | `$XDG_RUNTIME_DIR/verba/state.json` | live bar state |
 | `$XDG_RUNTIME_DIR/verba/daemon.port` | daemon loopback port |
 
+## Benchmarks
+
+Measured with `scripts/bench.sh` (2s recording gap, warm daemon,
+Deepgram nova-3, PipeWire, X11):
+
+```sh
+./scripts/bench.sh -n 5
+```
+
+| Configuration | Start listening (median) | Stop → transcript (median) | Stop range |
+|---|---|---|---|
+| WAV, per-request curl, no DNS cache | 168 ms | 7,800 ms | 3,000–12,200 ms |
+| WAV, curl + daemon IP cache (`--resolve`) | 169 ms | 2,784 ms | 2,296–3,468 ms |
+| WAV, persistent HTTPS | 168 ms | 7,792 ms | 7,466–8,125 ms |
+| Opus 16 kbps, persistent HTTPS | 168 ms | **1,194 ms** | 813–2,305 ms* |
+
+\* One outlier cycle at 6,793 ms in a sample of five.
+
+Per-request timing breakdown (from daemon logs):
+
+- DNS after IP caching: **0.00002 s**
+- TCP connect: 0.33–0.90 s · TLS complete: 0.68–1.32 s (fresh connections only)
+- Upload + provider, first byte: 1.2–1.9 s (68 KB WAV)
+- Local overhead (recorder stop + write + delivery): ~0.25–0.45 s
+
+Reproduce locally:
+
+```sh
+./scripts/bench.sh            # real Deepgram, 10 cycles
+./scripts/bench.sh --fake     # local overhead only (fake curl)
+```
+
+Measured 2026-12-28. Your numbers will differ with your network and
+distance to Deepgram.
+
 ## Development
 
 Blood project. `blood test` / `blood check` / `blood lint`, and
