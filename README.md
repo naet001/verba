@@ -6,6 +6,17 @@ on your clipboard and/or gets typed into the focused window. No local models:
 audio is sent to a speech-to-text API (Deepgram first; the provider layer is
 pluggable).
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/naet001/verba/main/scripts/install.sh | sh
+verba setup
+```
+
+The installer downloads the latest Linux x86_64 release, verifies its
+checksum, installs to `~/.local/bin/verba`, and offers to run `verba setup`.
+To build from source instead, see [Development](#development).
+
 ## How it works
 
 ```
@@ -120,7 +131,8 @@ end-to-end stop→transcript latency so you can A/B it.
 
 The STT layer is a small registry (`src/stt.blood`): `transcribe()` dispatches
 on the configured provider name with a normalized result/error type. Deepgram
-is wired up via `curl` (no extra TLS dependency). To add a provider later:
+defaults to a persistent HTTPS connection (`transport = "http"`), with
+`curl` as an automatic fallback. To add a provider later:
 implement it behind the same dispatch, register the name in
 `known_providers()`, and add its config keys — daemon, bar, and output code
 stay untouched.

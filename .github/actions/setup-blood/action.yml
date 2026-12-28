@@ -1,0 +1,47 @@
+name: Setup Blood
+description: Install pinned Blood toolchain (0.0.23) and Clang 18
+
+runs:
+  using: composite
+  steps:
+    - name: Install Clang 18
+      shell: bash
+      run: |
+        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /usr/share/keyrings/llvm.gpg
+        echo "deb [signed-by=/usr/share/keyrings/llvm.gpg] http://apt.llvm.org/jammy/ llvm-toolchain-jammy-18 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+        sudo apt-get update
+        sudo apt-get install -y clang-18 lld-18
+
+    - name: Cache Blood toolchain
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.blood
+          ~/.cache/blood
+        key: blood-0.0.23-${{ runner.os }}
+
+    - name: Install Blood 0.0.23
+      shell: bash
+      env:
+        BLOOD_VERSION: "0.0.23"
+      run: |
+        if [ ! -x "$HOME/.blood/bin/blood" ]; then
+          tmp="$(mktemp -d)"
+          archive="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          curl -fsSL "$base/$archive" -o "$tmp/$archive"
+          curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+          (cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt | sha256sum -c -)
+          mkdir -p "$HOME/.blood/toolchains/v${BLOOD_VERSION}" "$HOME/.blood/bin"
+          tar -xzf "$tmp/$archive" -C "$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          ln -sf "../toolchains/v${BLOOD_VERSION}/blood" "$HOME/.blood/bin/blood"
+        fi
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        echo "BLOOD_CC=clang-18" >> "$GITHUB_ENV"
+
+    # Fresh runners have no downloaded-package cache; without this,
+    # `blood check` fails with "missing or invalid package provenance receipt".
+    - name: Fetch locked packages
+      shell: bash
+      run: blood pkg fetch
+
