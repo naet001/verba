@@ -91,14 +91,18 @@ fn status_cmd(flags: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys
     }
     let last = "\x00init"
     let first = true
+    // The daemon blocks during transcription, so the transcribing sweep is
+    // animated here: tick advances every poll and only that state uses it.
+    let tick: u64 = 0
     while true {
         let st = verba.state.read_state()
-        let out = if waybar { verba.bar.render_waybar_json(st.clone()) } else { verba.bar.render_text(st.clone()) }
+        let out = if waybar { verba.bar.render_waybar_json_at(st.clone(), tick) } else { verba.bar.render_text_at(st.clone(), tick) }
         if first || out != last {
             std.sys.Stdio.write_out(std.bytes.of_str("$out\n"))?
             last = out.clone()
             first = false
         }
+        tick = tick + 1
         std.time.sleep(std.time.millis(150))
     }
     0

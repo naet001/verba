@@ -1,7 +1,10 @@
 namespace verba.bar
 
 // Minimal bar text for polybar (and the text payload of waybar JSON).
-pub fn render_text(st: verba.state.State) -> str {
+// `frame` only affects the transcribing state, whose sweep is animated by
+// the --follow loop (the daemon blocks during transcription, so it cannot
+// drive frames itself); one-shot callers get frame 0 via render_text.
+pub fn render_text_at(st: verba.state.State, frame: u64) -> str {
     let m = verba.types.mode_name(st.mode)
     if m == "listening" {
         if st.spectrum == "" {
@@ -10,7 +13,7 @@ pub fn render_text(st: verba.state.State) -> str {
         return st.spectrum.clone()
     }
     if m == "transcribing" {
-        return "STT…"
+        return verba.spectrum.sweep_bars(frame, 7)
     }
     if m == "error" {
         return "ERR"
@@ -18,12 +21,20 @@ pub fn render_text(st: verba.state.State) -> str {
     ""
 }
 
-pub fn render_waybar_json(st: verba.state.State) -> str {
-    let text = verba.state.json_escape(render_text(st))
+pub fn render_text(st: verba.state.State) -> str {
+    render_text_at(st, 0)
+}
+
+pub fn render_waybar_json_at(st: verba.state.State, frame: u64) -> str {
+    let text = verba.state.json_escape(render_text_at(st, frame))
     let cls = verba.types.mode_name(st.mode)
     let tip_mode = verba.types.mode_name(st.mode)
     let tip = verba.state.json_escape("verba: $tip_mode")
     "{\"text\":\"$text\",\"class\":\"$cls\",\"tooltip\":\"$tip\"}"
+}
+
+pub fn render_waybar_json(st: verba.state.State) -> str {
+    render_waybar_json_at(st, 0)
 }
 
 test "idle renders empty" {
@@ -35,8 +46,16 @@ test "listening renders spectrum" {
     assert render_text(st) == "▁▅█"
 }
 
-test "transcribing renders indicator" {
+test "transcribing renders sweep indicator" {
     let st = verba.state.State { mode: .Transcribing, spectrum: "", text: "", error: "" }
-    assert render_text(st) == "STT…"
+    // One-shot rendering is frame 0 of the sweep.
+    assert render_text(st.clone()) == "▇▄▂▁▁▁▁"
+    // The --follow loop advances frames so the sweep actually moves.
+    assert render_text_at(st.clone(), 0) != render_text_at(st.clone(), 1)
+    assert render_text_at(st.clone(), 1) != render_text_at(st.clone(), 2)
+    // Frame is ignored outside the transcribing state.
+    let idle = verba.state.idle()
+    assert render_text_at(idle.clone(), 0) == render_text_at(idle, 5)
     assert render_waybar_json(st).contains("\"class\":\"transcribing\"")
+    assert render_waybar_json_at(st.clone(), 1).contains("▄▇▄▂▁▁▁")
 }

@@ -8,6 +8,10 @@ is pre-1.0 (no stability guarantees yet).
 
 ### Added
 
+- Animated STT indicator in polybar/waybar `--follow` output: while
+  transcribing, a pulse sweeps across the spectrum bars (animated
+  client-side in the follow loop, since the daemon blocks during
+  transcription) instead of the previous static `STT…` text.
 - `CONTRIBUTING.md`: contributor guide covering toolchain setup, the
   `dev`-branch workflow, tests, benchmarks, and adding STT providers.
 - MIT `LICENSE`; the release tarball now ships `LICENSE` alongside the

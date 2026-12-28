@@ -20,6 +20,38 @@ pub fn idle_bars(bars: u64) -> str {
     s
 }
 
+// Sweeping pulse used for the transcribing (STT) state: a peak ping-pongs
+// across the bars with a short falloff, so it reads as "processing" rather
+// than the live listening spectrum. Frame period is 2*bars-2 (1 for a
+// single bar); callers advance frame on their own tick (e.g. --follow's
+// 150ms poll), so this stays a pure function of frame.
+pub fn sweep_bars(frame: u64, bars: u64) -> str {
+    if bars == 0 {
+        return ""
+    }
+    if bars == 1 {
+        return block_char(6)
+    }
+    let period = 2 * bars - 2
+    let pos = frame % period
+    let peak = if pos < bars { pos } else { period - pos }
+    let s = ""
+    for i in 0..bars {
+        let dist = if i > peak { i - peak } else { peak - i }
+        let level = if dist == 0 {
+            6
+        } else if dist == 1 {
+            3
+        } else if dist == 2 {
+            1
+        } else {
+            0
+        }
+        s.push(block_char(level))
+    }
+    s
+}
+
 // Deterministic pseudo-wave used before any audio lands / when the file is empty.
 pub fn fake_wave(frame: u64, bars: u64) -> str {
     let s = ""
@@ -96,6 +128,17 @@ test "loud pcm renders high bars" {
     let out = levels_from_pcm(data, 4)
     assert out.len() > 0
     assert out == "████"
+}
+
+test "sweep bars move and wrap" {
+    assert sweep_bars(0, 7) == "▇▄▂▁▁▁▁"
+    assert sweep_bars(1, 7) == "▄▇▄▂▁▁▁"
+    assert sweep_bars(0, 7) != sweep_bars(1, 7)
+    assert sweep_bars(2, 7) != sweep_bars(1, 7)
+    // Period is 2*bars-2, so frame 12 repeats frame 0 for 7 bars.
+    assert sweep_bars(12, 7) == sweep_bars(0, 7)
+    assert sweep_bars(5, 1) == "▇"
+    assert sweep_bars(0, 0) == ""
 }
 
 test "fake wave has requested bar count" {
