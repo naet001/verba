@@ -1,0 +1,19 @@
+/* Verba for Waybar — per-state colors for style.css.
+ *
+ * The "class" in `verba status --waybar` output becomes a CSS class on
+ * #custom-verba. Idle needs no rule: hide-empty-text removes the module.
+ */
+
+#custom-verba.listening {
+    color: #ffffff;
+}
+
+#custom-verba.transcribing {
+    color: #888888;
+    font-style: italic;
+}
+
+#custom-verba.error {
+    color: #cc7777;
+    font-weight: bold;
+}

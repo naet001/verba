@@ -1,0 +1,22 @@
+// Verba for Waybar — merge fragment.
+//
+// 1. Add "custom/verba" to a modules-* array in your config, e.g.:
+//        "modules-right": [..., "custom/verba"]
+// 2. Paste the "custom/verba" object below at the top level of the config.
+// 3. Optionally add the per-state colors from waybar-style.css to style.css.
+//
+// No "interval" is set: --follow is a continuous script, which Waybar
+// streams output from (see waybar-custom(5)). "restart-interval" revives
+// it if it ever exits. "hide-empty-text" hides the module while idle.
+//
+// Left-click toggles dictation, right-click cancels the current recording.
+// The tooltip shows "verba: <state>" from the status JSON payload.
+
+"custom/verba": {
+  "exec": "verba status --waybar --follow",
+  "return-type": "json",
+  "restart-interval": 5,
+  "hide-empty-text": true,
+  "on-click": "verba toggle",
+  "on-click-right": "verba cancel"
+}
