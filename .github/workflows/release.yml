@@ -1,0 +1,65 @@
+name: Release
+
+# Runs on every push to main (i.e. after a merge from dev).
+# Publishes a rolling "latest" GitHub Release with a Linux x86_64
+# tarball + SHA256SUMS, which scripts/install.sh downloads.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Blood
+        uses: ./.github/actions/setup-blood
+
+      - name: Check
+        run: blood check
+
+      - name: Test
+        run: blood test
+
+      - name: Build (release)
+        run: blood build --release -o ./verba
+
+      - name: Smoke test
+        run: ./verba help >/dev/null
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist/scripts
+          cp verba README.md dist/
+          cp scripts/install.sh dist/scripts/install.sh
+          tar -czf verba-linux-x86_64.tar.gz -C dist verba README.md scripts/install.sh
+          sha256sum verba-linux-x86_64.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish rolling release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest build (main)
+          body: |
+            Automated build from main at ${{ github.sha }}.
+
+            Install:
+            `curl -fsSL https://raw.githubusercontent.com/naet001/verba/main/scripts/install.sh | sh`
+
+            See [CHANGELOG.md](https://github.com/naet001/verba/blob/main/CHANGELOG.md) for changes.
+          prerelease: true
+          make_latest: false
+          files: |
+            verba-linux-x86_64.tar.gz
+            SHA256SUMS.txt
