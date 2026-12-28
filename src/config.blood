@@ -1,0 +1,229 @@
+namespace verba.config
+
+pub struct Config {
+    provider: str,
+    model: str,
+    api_key_env: str,
+    api_key: str,
+    audio_backend: str,
+    clipboard: bool,
+    autotype: bool,
+    bar_target: str,
+    session_type: str,
+    language: str,
+    spectrum_bars: u64,
+}
+
+pub fn defaults() -> Config {
+    Config {
+        provider: "deepgram",
+        model: "nova-2",
+        api_key_env: "DEEPGRAM_API_KEY",
+        api_key: "",
+        audio_backend: "auto",
+        clipboard: true,
+        autotype: false,
+        bar_target: "auto",
+        session_type: "auto",
+        language: "",
+        spectrum_bars: 7,
+    }
+}
+
+pub fn is_valid_model(model: str) -> bool {
+    model == "nova-2" || model == "nova-3"
+}
+
+// Returns "" when valid, otherwise a human-readable error.
+pub fn validate(cfg: Config) -> str {
+    if cfg.provider != "deepgram" {
+        return "unknown provider: ${cfg.provider} (known: deepgram)"
+    }
+    if !is_valid_model(cfg.model) {
+        return "invalid model: ${cfg.model} (choose nova-2 or nova-3)"
+    }
+    if cfg.audio_backend != "auto" && cfg.audio_backend != "pipewire" && cfg.audio_backend != "pulse" {
+        return "invalid audio backend: ${cfg.audio_backend} (auto|pipewire|pulse)"
+    }
+    if cfg.bar_target != "auto" && cfg.bar_target != "polybar" && cfg.bar_target != "waybar" && cfg.bar_target != "none" {
+        return "invalid bar target: ${cfg.bar_target} (auto|polybar|waybar|none)"
+    }
+    if cfg.session_type != "auto" && cfg.session_type != "x11" && cfg.session_type != "wayland" {
+        return "invalid session type: ${cfg.session_type} (auto|x11|wayland)"
+    }
+    if cfg.spectrum_bars < 3 || cfg.spectrum_bars > 16 {
+        return "invalid spectrum_bars: ${cfg.spectrum_bars} (3..16)"
+    }
+    ""
+}
+
+fn strip_quotes(v: str) -> str {
+    let t = v.trim()
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        return t[1..t.len() - 1].clone()
+    }
+    if t.len() >= 2 && t.starts_with("'") && t.ends_with("'") {
+        return t[1..t.len() - 1].clone()
+    }
+    t.clone()
+}
+
+fn parse_bool(v: str) -> bool {
+    let t = v.trim().lower()
+    t == "true" || t == "on" || t == "1" || t == "yes"
+}
+
+fn apply_kv(mut cfg: Config, key: str, value: str) {
+    let v = strip_quotes(value)
+    if key == "provider" || key == "provider.name" {
+        cfg.provider = v.clone()
+    }
+    if key == "model" || key == "provider.model" || key == "deepgram.model" {
+        cfg.model = v.clone()
+    }
+    if key == "api_key_env" || key == "provider.api_key_env" || key == "deepgram.api_key_env" {
+        cfg.api_key_env = v.clone()
+    }
+    if key == "api_key" || key == "provider.api_key" || key == "deepgram.api_key" {
+        cfg.api_key = v.clone()
+    }
+    if key == "language" || key == "provider.language" || key == "deepgram.language" {
+        cfg.language = v.clone()
+    }
+    if key == "audio_backend" || key == "audio.backend" {
+        cfg.audio_backend = v.clone()
+    }
+    if key == "clipboard" || key == "output.clipboard" {
+        cfg.clipboard = parse_bool(v)
+    }
+    if key == "autotype" || key == "output.autotype" {
+        cfg.autotype = parse_bool(v)
+    }
+    if key == "bar_target" || key == "bar" || key == "bar.target" {
+        cfg.bar_target = v.clone()
+    }
+    if key == "spectrum_bars" || key == "bar.spectrum_bars" {
+        let n = std.num.parse_u64(v) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+        if n > 0 {
+            cfg.spectrum_bars = n
+        }
+    }
+    if key == "session_type" || key == "session" || key == "session.type" {
+        cfg.session_type = v.clone()
+    }
+}
+
+pub fn parse_toml(content: str) -> Config {
+    let cfg = defaults()
+    let section = ""
+    for raw in content.split("\n") {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line.starts_with("[") && line.ends_with("]") {
+            section = line[1..line.len() - 1].trim().clone()
+            continue
+        }
+        let eq = line.find("=") catch { NotFound { .. } => continue }
+        let key0 = line[0..eq].trim()
+        let val = line[eq + 1..line.len()]
+        let key = if section == "" { key0.clone() } else { "$section.$key0" }
+        apply_kv(mut cfg, key, val.clone())
+    }
+    cfg
+}
+
+pub fn render_toml(cfg: Config) -> str {
+    let s = ""
+    s.push("[provider]\n")
+    s.push("name = \"${cfg.provider}\"\n")
+    s.push("model = \"${cfg.model}\"\n")
+    s.push("\n[provider.deepgram]\n")
+    if cfg.api_key != "" {
+        s.push("api_key = \"${cfg.api_key}\"\n")
+    } else {
+        s.push("api_key_env = \"${cfg.api_key}_env\"\n")
+    }
+    if cfg.language != "" {
+        s.push("language = \"${cfg.language}\"\n")
+    }
+    s.push("\n[audio]\n")
+    s.push("backend = \"${cfg.audio_backend}\"\n")
+    s.push("\n[output]\n")
+    s.push("clipboard = ${cfg.clipboard}\n")
+    s.push("autotype = ${cfg.autotype}\n")
+    s.push("\n[bar]\n")
+    s.push("target = \"${cfg.bar_target}\"\n")
+    s.push("spectrum_bars = ${cfg.spectrum_bars}\n")
+    s.push("\n[session]\n")
+    s.push("type = \"${cfg.session_type}\"\n")
+    s
+}
+
+pub fn load_from(path: str) -> Config needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return defaults()
+    }
+    let content = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return defaults(), std.Malformed { .. } => return defaults() }
+    parse_toml(content)
+}
+
+pub fn load_default() -> Config needs { std.sys.Env, std.sys.Fs } {
+    load_from(verba.paths.config_file())
+}
+
+pub fn resolved_api_key(cfg: Config) -> str needs { std.sys.Env } {
+    if cfg.api_key != "" {
+        return cfg.api_key.clone()
+    }
+    if cfg.api_key_env != "" {
+        return std.sys.Env.var(cfg.api_key_env) ?? ""
+    }
+    ""
+}
+
+pub fn save(cfg: Config, path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(render_toml(cfg)))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+test "defaults are valid" {
+    assert validate(defaults()) == ""
+}
+
+test "only nova-2 and nova-3 models are valid" {
+    assert is_valid_model("nova-2")
+    assert is_valid_model("nova-3")
+    assert !is_valid_model("nova-1")
+    assert !is_valid_model("whisper")
+    let cfg = defaults()
+    cfg.model = "nova-1"
+    assert validate(cfg) != ""
+}
+
+test "render then parse round-trips" {
+    let cfg = defaults()
+    cfg.model = "nova-3"
+    cfg.audio_backend = "pulse"
+    cfg.clipboard = false
+    cfg.autotype = true
+    cfg.bar_target = "waybar"
+    cfg.session_type = "wayland"
+    cfg.spectrum_bars = 9
+    let parsed = parse_toml(render_toml(cfg))
+    assert parsed.model == "nova-3"
+    assert parsed.audio_backend == "pulse"
+    assert parsed.clipboard == false
+    assert parsed.autotype == true
+    assert parsed.bar_target == "waybar"
+    assert parsed.session_type == "wayland"
+    assert parsed.spectrum_bars == 9
+    assert parsed.api_key_env == "DEEPGRAM_API_KEY"
+}
+
+test "unknown provider is invalid" {
+    let cfg = defaults()
+    cfg.provider = "openai"
+    assert validate(cfg) != ""
+}

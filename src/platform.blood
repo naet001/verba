@@ -1,0 +1,91 @@
+namespace verba.platform
+
+// Resolve the effective session kind: "wayland" or "x11".
+pub fn session_kind(configured: str) -> str needs { std.sys.Env } {
+    if configured == "wayland" || configured == "x11" {
+        return configured.clone()
+    }
+    let st = std.sys.Env.var("XDG_SESSION_TYPE") ?? ""
+    if st == "wayland" {
+        return "wayland"
+    }
+    let wl = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+    if wl != "" {
+        return "wayland"
+    }
+    "x11"
+}
+
+pub fn tool_path(name: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("which")
+    cmd.args.push(name.clone())
+    let out = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } => return "", std.sys.Nonzero { .. } => return "" }
+    out.stdout.trim().clone()
+}
+
+pub fn tool_exists(name: str) -> bool needs { std.sys.Process } {
+    tool_path(name) != ""
+}
+
+pub fn clipboard_candidates(session: str) -> Vec<str> {
+    let v = Vec.new()
+    if session == "wayland" {
+        v.push("wl-copy")
+        v.push("xclip")
+        v.push("xsel")
+    } else {
+        v.push("xclip")
+        v.push("xsel")
+        v.push("wl-copy")
+    }
+    v
+}
+
+pub fn autotype_candidates(session: str) -> Vec<str> {
+    let v = Vec.new()
+    if session == "wayland" {
+        v.push("wtype")
+        v.push("ydotool")
+        v.push("xdotool")
+    } else {
+        v.push("xdotool")
+        v.push("wtype")
+        v.push("ydotool")
+    }
+    v
+}
+
+// First candidate that exists on PATH, or "" if none.
+pub fn first_available(candidates: Vec<str>) -> str needs { std.sys.Process } {
+    for c in candidates {
+        if tool_exists(c.clone()) {
+            return c.clone()
+        }
+    }
+    ""
+}
+
+pub fn exe_path() -> str needs { std.sys.Env } {
+    let raw = std.sys.Env.arg0_bytes() ?? return "verba"
+    let s = std.text.from_utf8_lossy(raw.view_of())
+    if s.trim() == "" {
+        "verba"
+    } else {
+        s.trim().clone()
+    }
+}
+
+test "clipboard candidates prefer wl-copy on wayland" {
+    let c = clipboard_candidates("wayland")
+    assert c[0] == "wl-copy"
+}
+
+test "clipboard candidates prefer xclip on x11" {
+    let c = clipboard_candidates("x11")
+    assert c[0] == "xclip"
+}
+
+test "autotype candidates differ per session" {
+    assert autotype_candidates("wayland")[0] == "wtype"
+    assert autotype_candidates("x11")[0] == "xdotool"
+}
