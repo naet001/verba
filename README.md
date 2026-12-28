@@ -41,6 +41,7 @@ verba setup --non-interactive \
   --model nova-3 \            # nova-2 or nova-3 only
   --api-key-env DEEPGRAM_API_KEY \
   --audio auto \              # auto | pipewire | pulse
+  --encode opus \             # none | opus | flac (smaller upload; needs ffmpeg)
   --clipboard on \
   --autotype off \
   --bar auto \                # auto | polybar | waybar | none
@@ -97,7 +98,12 @@ Leveled logs (events, information, failures) go to stderr; under the systemd
 service they append to `$XDG_STATE_HOME/verba/verba.log` (default
 `~/.local/state/verba/verba.log`). Toggle events, state transitions, capture
 size, provider latency, and every failure (missing key, recorder failure,
-provider errors) are logged with the cause.
+provider errors) are logged with the cause. Successful transcriptions also
+log a curl timing breakdown (`curl[dns=… connect=… tls=… ttfb=… total=…
+up=… down=… code=…]`) so you can see whether latency is DNS/connect/TLS,
+upload, or provider-side. Set `[audio] encode = "opus"` (or `"flac"`) to
+re-encode before upload when bandwidth-bound; `scripts/bench.sh` measures
+end-to-end stop→transcript latency so you can A/B it.
 
 ## Providers
 
