@@ -6,6 +6,8 @@ is pre-1.0 (no stability guarantees yet).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-28
+
 ### Added
 
 - Voice-toggle transcription: `verba toggle` starts/stops listening via a
