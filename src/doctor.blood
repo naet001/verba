@@ -1,0 +1,55 @@
+namespace verba.doctor
+
+fn report(ok: bool, label: str) -> u64 needs { std.sys.Stdio } {
+    if ok {
+        std.sys.Stdio.eprintln("[ok] $label")
+        0
+    } else {
+        std.sys.Stdio.eprintln("[missing] $label")
+        1
+    }
+}
+
+pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net } {
+    let failures: u64 = 0
+    let path = verba.paths.config_file()
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    failures = failures + report(exists, "config file at $path (run: verba setup)")
+    let cfg = verba.config.load_default()
+    let verr = verba.config.validate(cfg.clone())
+    failures = failures + report(verr == "", "config valid${if verr == "" { "" } else { ": $verr" }}")
+    let session = verba.platform.session_kind(cfg.session_type.clone())
+    std.sys.Stdio.eprintln("[info] session=$session bar=${cfg.bar_target} provider=${cfg.provider}/${cfg.model}")
+    let key = verba.config.resolved_api_key(cfg.clone())
+    failures = failures + report(key != "", "API key available (env ${cfg.api_key_env} or config)")
+    let backend = verba.audio.resolve_program(
+        cfg.audio_backend.clone(),
+        verba.platform.tool_exists("pw-record"),
+        verba.platform.tool_exists("ffmpeg"),
+        verba.platform.tool_exists("parec"),
+    )
+    failures = failures + report(backend != "", "audio recorder available (pw-record / ffmpeg / parec) backend=${cfg.audio_backend}")
+    if backend != "" {
+        std.sys.Stdio.eprintln("[info] recorder program: $backend")
+    }
+    failures = failures + report(verba.platform.tool_exists("curl"), "curl (used for the Deepgram request)")
+    if cfg.clipboard {
+        let tool = verba.platform.first_available(verba.platform.clipboard_candidates(session.clone()))
+        failures = failures + report(tool != "", "clipboard tool for $session${if tool == "" { "" } else { ": $tool" }}")
+    }
+    if cfg.autotype {
+        let tool = verba.platform.first_available(verba.platform.autotype_candidates(session.clone()))
+        failures = failures + report(tool != "", "autotype tool for $session${if tool == "" { "" } else { ": $tool" }}")
+    }
+    if verba.client.ping() {
+        std.sys.Stdio.eprintln("[ok] daemon is running")
+    } else {
+        std.sys.Stdio.eprintln("[info] daemon is not running (start it with: verba daemon)")
+    }
+    if failures > 0 {
+        verba.log.err("doctor: $failures check(s) failed")
+        return 1
+    }
+    verba.log.info("doctor: all checks passed")
+    0
+}

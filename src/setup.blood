@@ -1,0 +1,371 @@
+namespace verba.setup
+
+pub struct SetupOpts {
+    non_interactive: bool,
+    dry_run: bool,
+    force: bool,
+    install_service: bool,
+    config_path: str,
+    provider: str,
+    model: str,
+    api_key: str,
+    api_key_env: str,
+    audio: str,
+    clipboard: str,
+    autotype: str,
+    bar: str,
+    session: str,
+    language: str,
+}
+
+fn empty_opts() -> SetupOpts {
+    SetupOpts {
+        non_interactive: false,
+        dry_run: false,
+        force: false,
+        install_service: false,
+        config_path: "",
+        provider: "",
+        model: "",
+        api_key: "",
+        api_key_env: "",
+        audio: "",
+        clipboard: "",
+        autotype: "",
+        bar: "",
+        session: "",
+        language: "",
+    }
+}
+
+fn flag_value(args: Vec<str>, i: u64) -> str {
+    args.get_cloned(i + 1) ?? ""
+}
+
+pub fn parse_flag_onoff(v: str) -> bool {
+    v == "on" || v == "true" || v == "1" || v == "yes"
+}
+
+pub fn is_onoff(v: str) -> bool {
+    v == "on" || v == "off" || v == "true" || v == "false" || v == "1" || v == "0" || v == "yes" || v == "no"
+}
+
+pub fn parse_setup_args(args: Vec<str>) -> (SetupOpts, str) {
+    let opts = empty_opts()
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args.get_cloned(i) ?? ""
+        // Split --flag=value form.
+        let flag = a.clone()
+        let inline_val = ""
+        let has_inline = false
+        if a.starts_with("--") {
+            let eq = a.find("=") catch { NotFound { .. } => 18446744073709551615 }
+            if eq != 18446744073709551615 {
+                flag = a[0..eq].clone()
+                inline_val = a[eq + 1..a.len()].clone()
+                has_inline = true
+            }
+        }
+        let value = ""
+        if has_inline {
+            value = inline_val.clone()
+        } else if flag == "--provider" || flag == "--model" || flag == "--api-key" || flag == "--api-key-env" || flag == "--audio" || flag == "--clipboard" || flag == "--autotype" || flag == "--bar" || flag == "--bar-target" || flag == "--session" || flag == "--language" || flag == "--config" {
+            if i + 1 >= args.len() {
+                return (opts, "missing value for $flag")
+            }
+            value = flag_value(args, i)
+            i = i + 1
+        }
+        if flag == "--non-interactive" || flag == "-y" || flag == "--yes" {
+            opts.non_interactive = true
+        } else if flag == "--dry-run" {
+            opts.dry_run = true
+        } else if flag == "--force" {
+            opts.force = true
+        } else if flag == "--install-service" {
+            opts.install_service = true
+        } else if flag == "--no-install-service" {
+            opts.install_service = false
+        } else if flag == "--provider" {
+            opts.provider = value.clone()
+        } else if flag == "--model" {
+            opts.model = value.clone()
+        } else if flag == "--api-key" {
+            opts.api_key = value.clone()
+        } else if flag == "--api-key-env" {
+            opts.api_key_env = value.clone()
+        } else if flag == "--audio" {
+            opts.audio = value.clone()
+        } else if flag == "--clipboard" {
+            if !is_onoff(value.clone()) {
+                return (opts, "invalid --clipboard value: $value (on|off)")
+            }
+            opts.clipboard = value.clone()
+        } else if flag == "--autotype" {
+            if !is_onoff(value.clone()) {
+                return (opts, "invalid --autotype value: $value (on|off)")
+            }
+            opts.autotype = value.clone()
+        } else if flag == "--bar" || flag == "--bar-target" {
+            opts.bar = value.clone()
+        } else if flag == "--session" {
+            opts.session = value.clone()
+        } else if flag == "--language" {
+            opts.language = value.clone()
+        } else if flag == "--config" {
+            opts.config_path = value.clone()
+        } else {
+            return (opts, "unknown flag: $a")
+        }
+        i = i + 1
+    }
+    (opts, "")
+}
+
+pub fn apply_opts(base: verba.config.Config, opts: SetupOpts) -> verba.config.Config {
+    let cfg = base.clone()
+    if opts.provider != "" {
+        cfg.provider = opts.provider.clone()
+    }
+    if opts.model != "" {
+        cfg.model = opts.model.clone()
+    }
+    if opts.api_key != "" {
+        cfg.api_key = opts.api_key.clone()
+    }
+    if opts.api_key_env != "" {
+        cfg.api_key_env = opts.api_key_env.clone()
+        cfg.api_key = ""
+    }
+    if opts.audio != "" {
+        cfg.audio_backend = opts.audio.clone()
+    }
+    if opts.clipboard != "" {
+        cfg.clipboard = parse_flag_onoff(opts.clipboard.lower())
+    }
+    if opts.autotype != "" {
+        cfg.autotype = parse_flag_onoff(opts.autotype.lower())
+    }
+    if opts.bar != "" {
+        cfg.bar_target = opts.bar.clone()
+    }
+    if opts.session != "" {
+        cfg.session_type = opts.session.clone()
+    }
+    if opts.language != "" {
+        cfg.language = opts.language.clone()
+    }
+    cfg
+}
+
+fn read_line() -> str needs { std.sys.Stdio } {
+    let acc = ""
+    while true {
+        let b = std.bytes.Bytes.with_capacity(1)
+        let n = std.sys.Stdio.read_in(mut b) catch { std.sys.IoError { .. } => break }
+        if n == 0 {
+            break
+        }
+        let view = b.view_of()
+        if view.len() == 0 {
+            break
+        }
+        let byte = view[0]
+        if byte == 10u8 {
+            break
+        }
+        if byte != 13u8 {
+            acc.push(std.text.from_scalar(byte.to_u32()))
+        }
+    }
+    acc
+}
+
+fn prompt(label: str, default: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$label [$default]:")
+    let line = read_line().trim().clone()
+    if line == "" {
+        default.clone()
+    } else {
+        line
+    }
+}
+
+fn prompt_yes(label: str, default: bool) -> bool needs { std.sys.Stdio } {
+    let d = if default { "y" } else { "n" }
+    let a = prompt(label, d).lower()
+    a == "y" || a == "yes" || a == "true" || a == "1"
+}
+
+fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) needs { std.sys.Stdio } {
+    let cfg = base.clone()
+    std.sys.Stdio.eprintln("verba setup - press Enter to accept the value in [brackets]")
+    cfg.provider = prompt("Provider (only deepgram today)", cfg.provider.clone())
+    std.sys.Stdio.eprintln("Deepgram model: 1) nova-2   2) nova-3")
+    let mchoice = prompt("Model", "1")
+    if mchoice == "2" || mchoice == "nova-3" {
+        cfg.model = "nova-3"
+    } else {
+        cfg.model = "nova-2"
+    }
+    let envname = prompt("API key env var name", cfg.api_key_env.clone())
+    let direct = prompt("API key directly (blank = use env var)", "")
+    if direct != "" {
+        cfg.api_key = direct
+    } else {
+        cfg.api_key = ""
+        cfg.api_key_env = envname
+    }
+    cfg.audio_backend = prompt("Audio backend (auto|pipewire|pulse)", cfg.audio_backend.clone())
+    cfg.session_type = prompt("Session (auto|x11|wayland)", cfg.session_type.clone())
+    cfg.bar_target = prompt("Bar (auto|polybar|waybar|none)", cfg.bar_target.clone())
+    cfg.clipboard = prompt_yes("Copy transcript to clipboard?", cfg.clipboard)
+    cfg.autotype = prompt_yes("Auto-type transcript into focused window?", cfg.autotype)
+    cfg.language = prompt("Language code (blank = auto-detect)", cfg.language.clone())
+    let install = prompt_yes("Install systemd --user service for the daemon?", false)
+    (cfg, install)
+}
+
+pub fn service_unit(exe: str) -> str {
+    let s = ""
+    s.push("[Unit]\n")
+    s.push("Description=verba voice transcription daemon\n")
+    s.push("After=default.target\n")
+    s.push("\n[Service]\n")
+    s.push("ExecStart=$exe daemon\n")
+    s.push("Restart=on-failure\n")
+    s.push("StandardOutput=append:%S/verba/verba.log\n")
+    s.push("StandardError=append:%S/verba/verba.log\n")
+    s.push("\n[Install]\n")
+    s.push("WantedBy=default.target\n")
+    s
+}
+
+fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let dir = "${verba.paths.home_dir()}/.config/systemd/user"
+    let made = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if !made {
+        verba.log.err("setup: could not create $dir")
+        return false
+    }
+    let path = "$dir/verba.service"
+    let ok = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(service_unit(exe.clone())))?; true } catch { std.sys.IoError { .. } => false }
+    if ok {
+        std.sys.Stdio.eprintln("wrote $path")
+        std.sys.Stdio.eprintln("enable it with:")
+        std.sys.Stdio.eprintln("  systemctl --user daemon-reload")
+        std.sys.Stdio.eprintln("  systemctl --user enable --now verba")
+    } else {
+        verba.log.err("setup: could not write $path")
+    }
+    ok
+}
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let (opts, perr) = parse_setup_args(args.clone())
+    if perr != "" {
+        verba.log.err("setup: $perr")
+        std.sys.Stdio.eprintln("usage: verba setup [--non-interactive] [--dry-run] [--provider deepgram] [--model nova-2|nova-3] [--api-key-env VAR] [--audio auto|pipewire|pulse] [--clipboard on|off] [--autotype on|off] [--bar auto|polybar|waybar|none] [--session auto|x11|wayland] [--install-service]")
+        return 2
+    }
+    let base = verba.config.load_default()
+    let cfg = apply_opts(base.clone(), opts.clone())
+    let install = opts.install_service
+    if !opts.non_interactive {
+        let (filled, inst) = fill_interactive(cfg.clone())
+        cfg = filled
+        install = inst
+    }
+    let verr = verba.config.validate(cfg.clone())
+    if verr != "" {
+        verba.log.err("setup: invalid configuration: $verr")
+        return 2
+    }
+    let path = if opts.config_path != "" { opts.config_path.clone() } else { verba.paths.config_file() }
+    if opts.dry_run {
+        std.sys.Stdio.eprintln("--- would write to $path ---")
+        std.sys.Stdio.eprintln(verba.config.render_toml(cfg.clone()))
+        std.sys.Stdio.eprintln("(dry-run: nothing was written)")
+        return 0
+    }
+    if cfg.api_key != "" {
+        verba.log.warn("setup: API key stored in plaintext config at $path (prefer api_key_env)")
+    }
+    if !verba.config.save(cfg.clone(), path.clone()) {
+        verba.log.err("setup: failed to write config to $path")
+        return 4
+    }
+    verba.log.info("setup: wrote config to $path")
+    std.sys.Stdio.eprintln("provider=${cfg.provider} model=${cfg.model} audio=${cfg.audio_backend} clipboard=${cfg.clipboard} autotype=${cfg.autotype} bar=${cfg.bar_target} session=${cfg.session_type}")
+    if install {
+        let exe = verba.platform.exe_path()
+        if !install_service(exe) {
+            return 4
+        }
+    }
+    std.sys.Stdio.eprintln("next steps:")
+    std.sys.Stdio.eprintln("  verba doctor")
+    if !install {
+        std.sys.Stdio.eprintln("  verba daemon")
+    }
+    std.sys.Stdio.eprintln("  verba toggle")
+    0
+}
+
+test "parse non-interactive flags" {
+    let args = Vec.new()
+    args.push("--non-interactive")
+    args.push("--model")
+    args.push("nova-3")
+    args.push("--clipboard")
+    args.push("off")
+    let (opts, err) = parse_setup_args(args)
+    assert err == ""
+    assert opts.non_interactive
+    assert opts.model == "nova-3"
+    assert opts.clipboard == "off"
+}
+
+test "parse inline flag value" {
+    let args = Vec.new()
+    args.push("--model=nova-2")
+    let (opts, err) = parse_setup_args(args)
+    assert err == ""
+    assert opts.model == "nova-2"
+}
+
+test "unknown flag is an error" {
+    let args = Vec.new()
+    args.push("--bogus")
+    let (_, err) = parse_setup_args(args)
+    assert err != ""
+}
+
+test "missing flag value is an error" {
+    let args = Vec.new()
+    args.push("--model")
+    let (_, err) = parse_setup_args(args)
+    assert err != ""
+}
+
+test "invalid onoff value is an error" {
+    let args = Vec.new()
+    args.push("--clipboard")
+    args.push("maybe")
+    let (_, err) = parse_setup_args(args)
+    assert err != ""
+}
+
+test "apply opts overrides base config" {
+    let args = Vec.new()
+    args.push("--model")
+    args.push("nova-3")
+    args.push("--autotype")
+    args.push("on")
+    let (opts, _) = parse_setup_args(args)
+    let cfg = apply_opts(verba.config.defaults(), opts)
+    assert cfg.model == "nova-3"
+    assert cfg.autotype == true
+    assert cfg.clipboard == true
+}
