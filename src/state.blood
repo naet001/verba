@@ -1,0 +1,126 @@
+namespace verba.state
+
+pub struct State {
+    mode: verba.types.Mode,
+    spectrum: str,
+    text: str,
+    error: str,
+}
+
+pub fn idle() -> State {
+    State { mode: .Idle, spectrum: "", text: "", error: "" }
+}
+
+pub fn json_escape(s: str) -> str {
+    let out = ""
+    for ch in s.chars() {
+        if ch == 34u32 {
+            out.push("\\\"")
+        } else if ch == 92u32 {
+            out.push("\\\\")
+        } else if ch == 10u32 {
+            out.push("\\n")
+        } else if ch == 13u32 {
+            out.push("\\r")
+        } else if ch == 9u32 {
+            out.push("\\t")
+        } else {
+            out.push(std.text.from_scalar(ch))
+        }
+    }
+    out
+}
+
+pub fn render_json(st: State) -> str {
+    let mode = verba.types.mode_name(st.mode)
+    let spec = json_escape(st.spectrum)
+    let err = json_escape(st.error)
+    let txt = json_escape(st.text)
+    "{\"mode\":\"$mode\",\"state\":\"$mode\",\"spectrum\":\"$spec\",\"error\":\"$err\",\"text\":\"$txt\"}"
+}
+
+pub fn write_state(st: State) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = verba.paths.state_file()
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(render_json(st)))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+// Extract a JSON string field value (handles the simple escaping we emit).
+fn extract(content: str, key: str) -> str {
+    let needle = "\"$key\":\""
+    let start = content.find(needle) catch { NotFound { .. } => return "" }
+    let from = start + needle.len()
+    let out = ""
+    let i = from
+    while i < content.len() {
+        let b = content.byte(i)
+        if b == 34u8 {
+            break
+        }
+        if b == 92u8 && i + 1 < content.len() {
+            let n = content.byte(i + 1)
+            if n == 110u8 {
+                out.push("\n")
+            } else if n == 116u8 {
+                out.push("\t")
+            } else if n == 114u8 {
+                out.push("\r")
+            } else {
+                out.push(std.text.from_scalar(n.to_u32()))
+            }
+            i = i + 2
+            continue
+        }
+        // Copy one UTF-8 char.
+        let d = std.text.decode_char(content, i)
+        out.push(content[i..i + d.len].clone())
+        i = i + d.len
+    }
+    out
+}
+
+pub fn parse_mode(s: str) -> verba.types.Mode {
+    if s == "listening" {
+        return .Listening
+    }
+    if s == "transcribing" {
+        return .Transcribing
+    }
+    if s == "error" {
+        return .Error
+    }
+    .Idle
+}
+
+pub fn parse_json(content: str) -> State {
+    State {
+        mode: parse_mode(extract(content, "mode")),
+        spectrum: extract(content, "spectrum"),
+        text: extract(content, "text"),
+        error: extract(content, "error"),
+    }
+}
+
+pub fn read_state() -> State needs { std.sys.Env, std.sys.Fs } {
+    let path = verba.paths.state_file()
+    let exists = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+    if !exists {
+        return idle()
+    }
+    let content = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => return idle(), std.Malformed { .. } => return idle() }
+    parse_json(content)
+}
+
+test "render and parse round-trip" {
+    let st = State { mode: .Listening, spectrum: "▁▃▆", text: "", error: "" }
+    let parsed = parse_json(render_json(st))
+    assert parsed.mode == .Listening
+    assert parsed.spectrum == "▁▃▆"
+}
+
+test "json escape handles quotes" {
+    assert json_escape("a\"b") == "a\\\"b"
+}
+
+test "parse unknown mode is idle" {
+    assert parse_mode("bogus") == .Idle
+}

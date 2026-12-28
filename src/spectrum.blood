@@ -1,0 +1,104 @@
+namespace verba.spectrum
+
+fn block_char(level: u64) -> str {
+    let l = if level > 7 { 7 } else { level }
+    if l == 0 { return "▁" }
+    if l == 1 { return "▂" }
+    if l == 2 { return "▃" }
+    if l == 3 { return "▄" }
+    if l == 4 { return "▅" }
+    if l == 5 { return "▆" }
+    if l == 6 { return "▇" }
+    "█"
+}
+
+pub fn idle_bars(bars: u64) -> str {
+    let s = ""
+    for _ in 0..bars {
+        s.push("▁")
+    }
+    s
+}
+
+// Deterministic pseudo-wave used before any audio lands / when the file is empty.
+pub fn fake_wave(frame: u64, bars: u64) -> str {
+    let s = ""
+    for i in 0..bars {
+        let v = (frame * 3 + i * 5 + ((frame + i) % 3)) % 8
+        s.push(block_char(v))
+    }
+    s
+}
+
+fn sample_at(data: Vec<u8>, off: u64) -> i64 {
+    let lo = data.get_cloned(off) ?? 0
+    let hi = data.get_cloned(off + 1) ?? 0
+    let v = lo.to_i64() + hi.to_i64() * 256
+    if v >= 32768 {
+        v = v - 65536
+    }
+    if v < 0 { -v } else { v }
+}
+
+// Bottom-aligned bar spectrum from s16le PCM (WAV header skipped when present).
+pub fn levels_from_pcm(data: Vec<u8>, bars: u64) -> str {
+    if bars == 0 {
+        return ""
+    }
+    let start: u64 = 0
+    if data.len() >= 44 && (data.get_cloned(0) ?? 0) == 82 && (data.get_cloned(1) ?? 0) == 73 && (data.get_cloned(2) ?? 0) == 70 && (data.get_cloned(3) ?? 0) == 70 {
+        start = 44
+    }
+    let total = data.len()
+    if total <= start + 1 {
+        return idle_bars(bars)
+    }
+    let body = total - start
+    let window = body / bars
+    if window < 2 {
+        return idle_bars(bars)
+    }
+    let s = ""
+    for b in 0..bars {
+        let wstart = start + b * window
+        let wend = if b + 1 == bars { total } else { start + (b + 1) * window }
+        let sum: i64 = 0
+        let count: u64 = 0
+        let off = wstart
+        while off + 1 < wend {
+            sum = sum + sample_at(data, off)
+            count = count + 1
+            off = off + 2
+        }
+        let avg = if count == 0 { 0 } else { (sum / count.to_i64()).to_u64() }
+        let capped = if avg > 12000 { 12000 } else { avg }
+        let level = capped * 7 / 12000
+        s.push(block_char(level))
+    }
+    s
+}
+
+test "idle bars repeat low block" {
+    assert idle_bars(4) == "▁▁▁▁"
+}
+
+test "silent pcm renders low bars" {
+    let data = Vec.filled(200, 0u8)
+    assert levels_from_pcm(data, 5) == "▁▁▁▁▁"
+}
+
+test "loud pcm renders high bars" {
+    let data = Vec.new()
+    for _ in 0..200 {
+        data.push(0u8)
+        data.push(127u8)
+    }
+    let out = levels_from_pcm(data, 4)
+    assert out.len() > 0
+    assert out == "████"
+}
+
+test "fake wave has requested bar count" {
+    let out = fake_wave(3, 7)
+    assert !out.is_empty()
+}

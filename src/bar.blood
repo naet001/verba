@@ -1,0 +1,42 @@
+namespace verba.bar
+
+// Minimal bar text for polybar (and the text payload of waybar JSON).
+pub fn render_text(st: verba.state.State) -> str {
+    let m = verba.types.mode_name(st.mode)
+    if m == "listening" {
+        if st.spectrum == "" {
+            return verba.spectrum.idle_bars(7)
+        }
+        return st.spectrum.clone()
+    }
+    if m == "transcribing" {
+        return "STT…"
+    }
+    if m == "error" {
+        return "ERR"
+    }
+    ""
+}
+
+pub fn render_waybar_json(st: verba.state.State) -> str {
+    let text = verba.state.json_escape(render_text(st))
+    let cls = verba.types.mode_name(st.mode)
+    let tip_mode = verba.types.mode_name(st.mode)
+    let tip = verba.state.json_escape("verba: $tip_mode")
+    "{\"text\":\"$text\",\"class\":\"$cls\",\"tooltip\":\"$tip\"}"
+}
+
+test "idle renders empty" {
+    assert render_text(verba.state.idle()) == ""
+}
+
+test "listening renders spectrum" {
+    let st = verba.state.State { mode: .Listening, spectrum: "▁▅█", text: "", error: "" }
+    assert render_text(st) == "▁▅█"
+}
+
+test "transcribing renders indicator" {
+    let st = verba.state.State { mode: .Transcribing, spectrum: "", text: "", error: "" }
+    assert render_text(st) == "STT…"
+    assert render_waybar_json(st).contains("\"class\":\"transcribing\"")
+}
