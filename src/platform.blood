@@ -65,6 +65,36 @@ pub fn first_available(candidates: Vec<str>) -> str needs { std.sys.Process } {
     ""
 }
 
+pub fn is_absolute(path: str) -> bool {
+    path.starts_with("/")
+}
+
+// Pure resolution order: /proc/self/exe, then an absolute argv[0], then `which`.
+// A relative argv[0] (e.g. ./verba) or an empty result means "unresolvable".
+pub fn resolve_exe(arg0: str, proc_exe: str, which_result: str) -> str {
+    if is_absolute(proc_exe) {
+        return proc_exe.clone()
+    }
+    if is_absolute(arg0) {
+        return arg0.clone()
+    }
+    if arg0.contains("/") {
+        return ""
+    }
+    if is_absolute(which_result) {
+        return which_result.clone()
+    }
+    ""
+}
+
+// Absolute path to this binary (for systemd ExecStart), or "" if unresolvable.
+pub fn absolute_exe_path() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let proc_exe = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => "" }
+    let arg0 = exe_path()
+    let which_result = if arg0.contains("/") { "" } else { tool_path(arg0.clone()) }
+    resolve_exe(arg0.clone(), proc_exe.trim().clone(), which_result.clone())
+}
+
 pub fn exe_path() -> str needs { std.sys.Env } {
     let raw = std.sys.Env.arg0_bytes() ?? return "verba"
     let s = std.text.from_utf8_lossy(raw.view_of())
@@ -83,6 +113,31 @@ test "clipboard candidates prefer wl-copy on wayland" {
 test "clipboard candidates prefer xclip on x11" {
     let c = clipboard_candidates("x11")
     assert c[0] == "xclip"
+}
+
+test "resolve_exe prefers proc exe" {
+    assert resolve_exe("./verba", "/home/u/bin/verba", "") == "/home/u/bin/verba"
+}
+
+test "resolve_exe accepts absolute arg0" {
+    assert resolve_exe("/opt/verba", "", "") == "/opt/verba"
+}
+
+test "resolve_exe rejects relative arg0 without proc exe" {
+    assert resolve_exe("./verba", "", "/usr/local/bin/verba") == ""
+    assert resolve_exe("bin/verba", "", "") == ""
+}
+
+test "resolve_exe falls back to which for bare name" {
+    assert resolve_exe("verba", "", "/usr/local/bin/verba") == "/usr/local/bin/verba"
+    assert resolve_exe("verba", "", "") == ""
+}
+
+test "is_absolute checks leading slash" {
+    assert is_absolute("/usr/bin/verba")
+    assert !is_absolute("./verba")
+    assert !is_absolute("verba")
+    assert !is_absolute("")
 }
 
 test "autotype candidates differ per session" {

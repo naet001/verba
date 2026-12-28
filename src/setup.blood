@@ -257,6 +257,12 @@ pub fn service_unit(exe: str) -> str {
 }
 
 fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if !verba.platform.is_absolute(exe.clone()) {
+        verba.log.err("setup: cannot install service: verba binary path is not absolute ('$exe') - run verba from PATH (e.g. install it to ~/.local/bin) and retry setup")
+        return false
+    }
+    // Ensure the log directory exists: systemd creates the file, not parent dirs.
+    let _log_dir = verba.paths.state_dir()
     let dir = "${verba.paths.home_dir()}/.config/systemd/user"
     let made = try { std.sys.Fs.make_dir_all(dir.clone())?; true } catch { std.sys.IoError { .. } => false }
     if !made {
@@ -276,7 +282,7 @@ fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.St
     ok
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     let (opts, perr) = parse_setup_args(args.clone())
     if perr != "" {
         verba.log.err("setup: $perr")
@@ -313,7 +319,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio 
     verba.log.info("setup: wrote config to $path")
     std.sys.Stdio.eprintln("provider=${cfg.provider} model=${cfg.model} audio=${cfg.audio_backend} clipboard=${cfg.clipboard} autotype=${cfg.autotype} bar=${cfg.bar_target} session=${cfg.session_type}")
     if install {
-        let exe = verba.platform.exe_path()
+        let exe = verba.platform.absolute_exe_path()
         if !install_service(exe) {
             return 4
         }

@@ -37,7 +37,8 @@ pub fn ensure_daemon() -> bool needs { std.sys.Net, std.sys.Fs, std.sys.Env, std
     if ping() {
         return true
     }
-    let exe = verba.platform.exe_path()
+    let abs_exe = verba.platform.absolute_exe_path()
+    let exe = if abs_exe != "" { abs_exe } else { verba.platform.exe_path() }
     let log_path = verba.paths.log_file()
     let script = "exec $exe daemon >> $log_path 2>&1"
     verba.log.info("starting daemon: $script")
