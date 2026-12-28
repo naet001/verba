@@ -1,0 +1,17 @@
+namespace verba.types
+
+pub enum Mode {
+    Idle,
+    Listening,
+    Transcribing,
+    Error,
+}
+
+pub fn mode_name(m: Mode) -> str {
+    match m {
+        .Idle => "idle",
+        .Listening => "listening",
+        .Transcribing => "transcribing",
+        .Error => "error",
+    }
+}

@@ -1,0 +1,79 @@
+namespace verba.app
+
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio } {
+    if args.len() == 0 {
+        print_usage()
+        return 0
+    }
+    let cmd = args.get_cloned(0) ?? ""
+    if cmd == "toggle" {
+        std.sys.Stdio.eprintln("toggle: not implemented yet")
+        return 1
+    }
+    if cmd == "daemon" {
+        std.sys.Stdio.eprintln("daemon: not implemented yet")
+        return 1
+    }
+    if cmd == "status" {
+        std.sys.Stdio.eprintln("idle")
+        return 0
+    }
+    if cmd == "setup" {
+        std.sys.Stdio.eprintln("setup: not implemented yet")
+        return 1
+    }
+    if cmd == "doctor" {
+        std.sys.Stdio.eprintln("doctor: not implemented yet")
+        return 1
+    }
+    if cmd == "cancel" {
+        std.sys.Stdio.eprintln("cancel: not implemented yet")
+        return 1
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        print_usage()
+        return 0
+    }
+    std.sys.Stdio.eprintln("unknown command: $cmd")
+    print_usage()
+    1
+}
+
+fn print_usage() needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("verba - voice transcription toggle")
+    std.sys.Stdio.eprintln("")
+    std.sys.Stdio.eprintln("USAGE:")
+    std.sys.Stdio.eprintln("  verba toggle              Toggle listening / stop+transcribe")
+    std.sys.Stdio.eprintln("  verba daemon              Run daemon (foreground)")
+    std.sys.Stdio.eprintln("  verba status [--waybar|--polybar|--follow]")
+    std.sys.Stdio.eprintln("  verba setup [--non-interactive ...]")
+    std.sys.Stdio.eprintln("  verba doctor              Check dependencies and config")
+    std.sys.Stdio.eprintln("  verba cancel              Cancel current recording/transcription")
+    std.sys.Stdio.eprintln("  verba help")
+}
+
+test "run with no args returns 0" {
+    provide { std.sys.Stdio.Capture } {
+        let args = Vec.new()
+        let code = run(args)
+        assert code == 0
+    }
+}
+
+test "run help returns 0" {
+    provide { std.sys.Stdio.Capture } {
+        let args = Vec.new()
+        args.push("help")
+        let code = run(args)
+        assert code == 0
+    }
+}
+
+test "unknown command returns 1" {
+    provide { std.sys.Stdio.Capture } {
+        let args = Vec.new()
+        args.push("nope")
+        let code = run(args)
+        assert code == 1
+    }
+}

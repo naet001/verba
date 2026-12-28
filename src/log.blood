@@ -1,0 +1,17 @@
+namespace verba.log
+
+pub fn info(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[INFO] $msg")
+}
+
+pub fn warn(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[WARN] $msg")
+}
+
+pub fn err(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[ERROR] $msg")
+}
+
+pub fn event(msg: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("[EVENT] $msg")
+}
