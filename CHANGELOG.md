@@ -6,6 +6,13 @@ is pre-1.0 (no stability guarantees yet).
 
 ## [Unreleased]
 
+### Added
+
+- `CONTRIBUTING.md`: contributor guide covering toolchain setup, the
+  `dev`-branch workflow, tests, benchmarks, and adding STT providers.
+- MIT `LICENSE`; the release tarball now ships `LICENSE` alongside the
+  binary.
+
 ## [0.1.1] - 2026-12-28
 
 ### Added
