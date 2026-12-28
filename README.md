@@ -185,4 +185,7 @@ distance to Deepgram.
 ## Development
 
 Blood project. `blood test` / `blood check` / `blood lint`, and
-`blood build -o ./verba` for a binary.
+`blood build -o ./verba` for a binary. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for toolchain setup, the
+`dev`-branch workflow, tests, and benchmarks. Licensed under the
+[MIT License](LICENSE).
