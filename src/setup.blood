@@ -241,22 +241,52 @@ fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) ne
     (cfg, install)
 }
 
-pub fn service_unit(exe: str) -> str {
+fn quote_if_space(v: str) -> str {
+    if v.contains(" ") {
+        "\"$v\""
+    } else {
+        v.clone()
+    }
+}
+
+// The unit uses only absolute paths (no systemd specifiers like %S, which
+// older systemd versions reject as a bad unit setting).
+pub fn service_unit(exe: str, log_path: str) -> str {
+    let exec_exe = quote_if_space(exe.clone())
+    let out_dir = quote_if_space("append:$log_path")
     let s = ""
     s.push("[Unit]\n")
     s.push("Description=verba voice transcription daemon\n")
     s.push("After=default.target\n")
     s.push("\n[Service]\n")
-    s.push("ExecStart=$exe daemon\n")
+    s.push("ExecStart=$exec_exe daemon\n")
     s.push("Restart=on-failure\n")
-    s.push("StandardOutput=append:%S/verba/verba.log\n")
-    s.push("StandardError=append:%S/verba/verba.log\n")
+    s.push("StandardOutput=$out_dir\n")
+    s.push("StandardError=$out_dir\n")
     s.push("\n[Install]\n")
     s.push("WantedBy=default.target\n")
     s
 }
 
-fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn verify_unit(path: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("systemd-analyze")
+    cmd.args.push("--user")
+    cmd.args.push("verify")
+    cmd.args.push(path.clone())
+    let ok = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => {
+            verba.log.warn("setup: systemd-analyze not available; skipping unit verification")
+            return true
+        },
+        std.sys.Nonzero { output } => {
+            verba.log.err("setup: generated unit failed verification:\n${output.stdout}\n${output.stderr}")
+            return false
+        },
+    }
+    ok.status == .Code { code: 0u8 }
+}
+
+fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     if !verba.platform.is_absolute(exe.clone()) {
         verba.log.err("setup: cannot install service: verba binary path is not absolute ('$exe') - run verba from PATH (e.g. install it to ~/.local/bin) and retry setup")
         return false
@@ -270,7 +300,11 @@ fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.St
         return false
     }
     let path = "$dir/verba.service"
-    let ok = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(service_unit(exe.clone())))?; true } catch { std.sys.IoError { .. } => false }
+    let log_path = verba.paths.log_file()
+    let ok = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(service_unit(exe.clone(), log_path.clone())))?; true } catch { std.sys.IoError { .. } => false }
+    if ok && !verify_unit(path.clone()) {
+        return false
+    }
     if ok {
         std.sys.Stdio.eprintln("wrote $path")
         std.sys.Stdio.eprintln("enable it with:")
@@ -388,4 +422,18 @@ test "apply opts overrides base config" {
     assert cfg.model == "nova-3"
     assert cfg.autotype == true
     assert cfg.clipboard == true
+}
+
+test "service unit uses absolute paths without specifiers" {
+    let u = service_unit("/home/u/bin/verba", "/home/u/.local/state/verba/verba.log")
+    assert u.contains("ExecStart=/home/u/bin/verba daemon")
+    assert u.contains("StandardOutput=append:/home/u/.local/state/verba/verba.log")
+    assert u.contains("StandardError=append:/home/u/.local/state/verba/verba.log")
+    assert !u.contains("%S")
+    assert !u.contains("%h")
+}
+
+test "service unit quotes paths with spaces" {
+    let u = service_unit("/home/u/my bin/verba", "/home/u/.local/state/verba/verba.log")
+    assert u.contains("ExecStart=\"/home/u/my bin/verba\" daemon")
 }
