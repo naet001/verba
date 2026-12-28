@@ -103,8 +103,10 @@ Leveled logs (events, information, failures) go to stderr; under the systemd
 service they append to `$XDG_STATE_HOME/verba/verba.log` (default
 `~/.local/state/verba/verba.log`). Toggle events, state transitions, capture
 size, provider latency, and every failure (missing key, recorder failure,
-provider errors) are logged with the cause. Successful transcriptions also
-log a curl timing breakdown (`curl[dns=… connect=… tls=… ttfb=… total=…
+provider errors) are logged with the cause. The default `transport = "http"` reuses a persistent
+HTTPS connection across toggles (no per-toggle DNS/connect/TLS);
+transport failures fall back to curl automatically. Successful
+transcriptions also log a timing breakdown (`curl[dns=… connect=… tls=… ttfb=… total=…
 up=… down=… code=…]`) so you can see whether latency is DNS/connect/TLS,
 upload, or provider-side. Set `[audio] encode = "opus"` (or `"flac"`) to
 re-encode before upload when bandwidth-bound. The daemon caches the
