@@ -262,9 +262,24 @@ fn quote_if_space(v: str) -> str {
     }
 }
 
+// Environment= lines for the unit: the session display assignment (derived
+// from sockets when DISPLAY/WAYLAND_DISPLAY is unset in this process) plus
+// XAUTHORITY when set. A systemd --user daemon otherwise inherits neither,
+// and xclip/xdotool/wl-copy/wtype then fail with "Can't open display".
+pub fn service_unit_env(display_assignment: str, xauthority: str) -> str {
+    let s = ""
+    if display_assignment != "" {
+        s.push("Environment=$display_assignment\n")
+    }
+    if xauthority != "" {
+        s.push("Environment=XAUTHORITY=$xauthority\n")
+    }
+    s
+}
+
 // The unit uses only absolute paths (no systemd specifiers like %S, which
 // older systemd versions reject as a bad unit setting).
-pub fn service_unit(exe: str, log_path: str) -> str {
+pub fn service_unit(exe: str, log_path: str, env_lines: str) -> str {
     let exec_exe = quote_if_space(exe.clone())
     let out_dir = quote_if_space("append:$log_path")
     let s = ""
@@ -272,6 +287,7 @@ pub fn service_unit(exe: str, log_path: str) -> str {
     s.push("Description=verba voice transcription daemon\n")
     s.push("After=default.target\n")
     s.push("\n[Service]\n")
+    s.push(env_lines.clone())
     s.push("ExecStart=$exec_exe daemon\n")
     s.push("Restart=on-failure\n")
     s.push("StandardOutput=$out_dir\n")
@@ -299,7 +315,7 @@ fn verify_unit(path: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
     ok.status == .Code { code: 0u8 }
 }
 
-fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+fn install_service(exe: str, session: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
     if !verba.platform.is_absolute(exe.clone()) {
         verba.log.err("setup: cannot install service: verba binary path is not absolute ('$exe') - run verba from PATH (e.g. install it to ~/.local/bin) and retry setup")
         return false
@@ -314,7 +330,8 @@ fn install_service(exe: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.St
     }
     let path = "$dir/verba.service"
     let log_path = verba.paths.log_file()
-    let ok = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(service_unit(exe.clone(), log_path.clone())))?; true } catch { std.sys.IoError { .. } => false }
+    let env_lines = service_unit_env(verba.platform.display_assignment(session.clone()), std.sys.Env.var("XAUTHORITY") ?? "")
+    let ok = try { std.sys.Fs.write_atomic(path.clone(), std.bytes.of_str(service_unit(exe.clone(), log_path.clone(), env_lines.clone())))?; true } catch { std.sys.IoError { .. } => false }
     if ok && !verify_unit(path.clone()) {
         return false
     }
@@ -367,7 +384,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     std.sys.Stdio.eprintln("provider=${cfg.provider} model=${cfg.model} audio=${cfg.audio_backend} encode=${cfg.audio_encode} transport=${cfg.transport} clipboard=${cfg.clipboard} autotype=${cfg.autotype} bar=${cfg.bar_target} session=${cfg.session_type}")
     if install {
         let exe = verba.platform.absolute_exe_path()
-        if !install_service(exe) {
+        if !install_service(exe, verba.platform.session_kind(cfg.session_type.clone())) {
             return 4
         }
     }
@@ -437,9 +454,16 @@ test "apply opts overrides base config" {
     assert cfg.clipboard == true
 }
 
+test "service unit env lines carry the display assignment" {
+    assert service_unit_env("DISPLAY=:0", "") == "Environment=DISPLAY=:0\n"
+    assert service_unit_env("WAYLAND_DISPLAY=wayland-1", "/home/u/.Xauthority") == "Environment=WAYLAND_DISPLAY=wayland-1\nEnvironment=XAUTHORITY=/home/u/.Xauthority\n"
+    assert service_unit_env("", "") == ""
+}
+
 test "service unit uses absolute paths without specifiers" {
-    let u = service_unit("/home/u/bin/verba", "/home/u/.local/state/verba/verba.log")
+    let u = service_unit("/home/u/bin/verba", "/home/u/.local/state/verba/verba.log", "Environment=DISPLAY=:0\n")
     assert u.contains("ExecStart=/home/u/bin/verba daemon")
+    assert u.contains("Environment=DISPLAY=:0\n")
     assert u.contains("StandardOutput=append:/home/u/.local/state/verba/verba.log")
     assert u.contains("StandardError=append:/home/u/.local/state/verba/verba.log")
     assert !u.contains("%S")
@@ -447,7 +471,7 @@ test "service unit uses absolute paths without specifiers" {
 }
 
 test "service unit quotes paths with spaces" {
-    let u = service_unit("/home/u/my bin/verba", "/home/u/.local/state/verba/verba.log")
+    let u = service_unit("/home/u/my bin/verba", "/home/u/.local/state/verba/verba.log", "")
     assert u.contains("ExecStart=\"/home/u/my bin/verba\" daemon")
 }
 

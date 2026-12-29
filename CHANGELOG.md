@@ -6,6 +6,16 @@ is pre-1.0 (no stability guarantees yet).
 
 ## [Unreleased]
 
+### Fixed
+
+- Dictation typed nothing when the daemon ran under systemd without
+  `DISPLAY`/`WAYLAND_DISPLAY` in its environment: the daemon now derives the
+  display assignment from the session sockets (`/tmp/.X11-unix/X<n>`, or
+  `wayland-*` in `$XDG_RUNTIME_DIR`) and passes it to clipboard/autotype
+  tools, the generated systemd unit embeds `Environment=` display lines, and
+  tool failures now log the tool's stderr (e.g. “Can't open display”) instead
+  of a bare failure. `verba doctor` also checks display reachability.
+
 ### Added
 
 - Animated STT indicator in polybar/waybar `--follow` output: while

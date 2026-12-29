@@ -38,7 +38,7 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
     let port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => 0u16 }
     let port_path = verba.paths.port_file()
     let _ = try { std.sys.Fs.write_atomic(port_path, std.bytes.of_str("$port"))?; () } catch { std.sys.IoError { .. } => () }
-    verba.log.event("daemon started port=$port backend=$backend session=$session provider=${cfg.provider} model=${cfg.model}")
+    verba.log.event("daemon started port=$port backend=$backend session=$session ${verba.platform.display_status(session.clone())} provider=${cfg.provider} model=${cfg.model}")
     let mode = verba.types.Mode.Idle
     let _ = verba.state.write_state(verba.state.idle())
     let recorder_pid: u64 = 0

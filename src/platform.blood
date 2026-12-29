@@ -55,6 +55,106 @@ pub fn autotype_candidates(session: str) -> Vec<str> {
     v
 }
 
+// The display env assignment ("DISPLAY=:0" / "WAYLAND_DISPLAY=wayland-1") to
+// use for a session: the already-set variable wins; when unset (typical for a
+// systemd --user daemon, which never inherits DISPLAY), derive it from the
+// session's sockets — /tmp/.X11-unix/X<n> names on X11, wayland-* entry names
+// in $XDG_RUNTIME_DIR on Wayland (lock files ignored). "" when nothing found.
+pub fn pick_display(session: str, display: str, wayland_display: str, x_names: Vec<str>, runtime_names: Vec<str>) -> str {
+    if session == "wayland" {
+        if wayland_display != "" {
+            return "WAYLAND_DISPLAY=$wayland_display"
+        }
+        let sorted = runtime_names.clone()
+        sorted.sort()
+        for name in sorted {
+            if name.starts_with("wayland-") && !name.ends_with("-lock") {
+                return "WAYLAND_DISPLAY=$name"
+            }
+        }
+        return ""
+    }
+    if display != "" {
+        return "DISPLAY=$display"
+    }
+    let sorted_x = x_names.clone()
+    sorted_x.sort()
+    for name in sorted_x {
+        if name.starts_with("X") && name.len() > 1 {
+            let suffix = name[1..name.len()].clone()
+            return "DISPLAY=:$suffix"
+        }
+    }
+    ""
+}
+
+// Replace (or append) the KEY=VALUE assignment in an env entry list.
+pub fn overlay_env(entries: Vec<str>, assignment: str) -> Vec<str> {
+    if assignment == "" {
+        return entries.clone()
+    }
+    let eq = assignment.find("=") catch { NotFound { .. } => return entries.clone() }
+    let key = assignment[0..eq].clone()
+    let out = Vec.new()
+    let replaced = false
+    for e in entries {
+        if e.starts_with(key.clone()) && e[key.len()..key.len() + 1] == "=" {
+            out.push(assignment.clone())
+            replaced = true
+        } else {
+            out.push(e.clone())
+        }
+    }
+    if !replaced {
+        out.push(assignment.clone())
+    }
+    out
+}
+
+fn leaf_names(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names = Vec.new()
+    let entries = std.sys.Fs.list(dir.clone()) catch { std.sys.IoError { .. } => return names }
+    for e in entries {
+        names.push(e.name.clone())
+    }
+    names
+}
+
+// Live discovery counterpart of pick_display: reads this process's env and
+// the session socket directories. "" when no display can be determined.
+pub fn display_assignment(session: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let display = std.sys.Env.var("DISPLAY") ?? ""
+    let wl = std.sys.Env.var("WAYLAND_DISPLAY") ?? ""
+    let xs = if session == "wayland" { Vec.new() } else { leaf_names("/tmp/.X11-unix") }
+    let runtime = if session == "wayland" {
+        let dir = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+        if dir != "" { leaf_names(dir) } else { Vec.new() }
+    } else {
+        Vec.new()
+    }
+    pick_display(session.clone(), display, wl, xs, runtime)
+}
+
+// Human-readable display state for logs/doctor: the assignment, or unset.
+pub fn display_status(session: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let a = display_assignment(session.clone())
+    if a != "" {
+        return a
+    }
+    if session == "wayland" { "WAYLAND_DISPLAY=unset" } else { "DISPLAY=unset" }
+}
+
+// This process's environment as KEY=VALUE entries, with the session display
+// assignment applied (derived from sockets when the variable is unset, e.g.
+// under systemd). Pass as Command.env to display tools (xclip/xdotool/...).
+pub fn child_env(session: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let entries = Vec.new()
+    for (k, v) in std.sys.Env.vars() {
+        entries.push("$k=$v")
+    }
+    overlay_env(entries.clone(), display_assignment(session.clone()))
+}
+
 // First candidate that exists on PATH, or "" if none.
 pub fn first_available(candidates: Vec<str>) -> str needs { std.sys.Process } {
     for c in candidates {
@@ -143,4 +243,40 @@ test "is_absolute checks leading slash" {
 test "autotype candidates differ per session" {
     assert autotype_candidates("wayland")[0] == "wtype"
     assert autotype_candidates("x11")[0] == "xdotool"
+}
+
+test "pick_display keeps an existing DISPLAY" {
+    assert pick_display("x11", ":0", "", [], []) == "DISPLAY=:0"
+}
+
+test "pick_display derives DISPLAY from X socket when unset" {
+    let xs = Vec.new()
+    xs.push("X1")
+    xs.push("X0")
+    assert pick_display("x11", "", "", xs, []) == "DISPLAY=:0"
+    assert pick_display("x11", "", "", [], []) == ""
+}
+
+test "pick_display derives WAYLAND_DISPLAY ignoring lock files" {
+    let rt = Vec.new()
+    rt.push("wayland-1")
+    rt.push("wayland-1-lock")
+    rt.push("wayland-0-lock")
+    assert pick_display("wayland", "", "", [], rt) == "WAYLAND_DISPLAY=wayland-1"
+    assert pick_display("wayland", "", "wayland-2", [], rt) == "WAYLAND_DISPLAY=wayland-2"
+    assert pick_display("wayland", "", "", [], []) == ""
+}
+
+test "overlay_env replaces an existing key and appends a new one" {
+    let entries = Vec.new()
+    entries.push("PATH=/bin")
+    entries.push("DISPLAY=:9")
+    let out = overlay_env(entries.clone(), "DISPLAY=:0")
+    assert out.len() == 2
+    assert out[1] == "DISPLAY=:0"
+    let out2 = overlay_env(entries, "WAYLAND_DISPLAY=wayland-0")
+    assert out2.len() == 3
+    assert out2[1] == "DISPLAY=:9"
+    assert out2[2] == "WAYLAND_DISPLAY=wayland-0"
+    assert overlay_env(entries.clone(), "").len() == entries.len()
 }

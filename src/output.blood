@@ -1,21 +1,34 @@
 namespace verba.output
 
-fn run_with_stdin(program: str, args: Vec<str>, text: str) -> bool needs { std.sys.Process } {
+// Returns (success, failure detail): the tool's stderr, trimmed, so callers
+// can log the actual cause (e.g. "Can't open display") instead of a bare fail.
+fn run_with_stdin(program: str, args: Vec<str>, text: str, env: Vec<str>) -> (bool, str) needs { std.sys.Process } {
     let cmd = std.sys.command(program.clone())
     for a in args {
         cmd.args.push(a.clone())
     }
+    cmd.env = .Some(env.clone())
     let opts = std.sys.SpawnOptions {
         stdin: .Pipe,
         stdout: .Null,
-        stderr: .Null,
+        stderr: .Capture,
         own_group: false,
         reset_sigpipe: false,
         detached: false,
     }
-    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return false }
+    let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return (false, "spawn failed") }
     let wrote = try { std.sys.IoChild.write_all(mut child, std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
     std.sys.IoChild.close_stdin(mut child)
+    // Drain stderr until EOF (child exit) so the failure cause is capturable;
+    // clipboard tools emit at most a line or two, well under the pipe size.
+    let errbuf = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        let n = try { std.sys.IoChild.read_stderr_within(mut child, mut errbuf, 500000000)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 {
+            break
+        }
+    }
+    let detail = std.text.from_utf8_lossy(errbuf.view_of()).trim().clone()
     let result = try {
         let exit = std.sys.IoChild.wait_within(mut child, 5000000000)?
         match exit {
@@ -26,16 +39,17 @@ fn run_with_stdin(program: str, args: Vec<str>, text: str) -> bool needs { std.s
     } catch { std.sys.IoError { .. } => false }
     // Consume the linear handle on every path (already exited or timed out).
     std.sys.IoChild.abort(move child)
-    result
+    (result, detail)
 }
 
-fn run_tool(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+fn run_tool(program: str, args: Vec<str>, env: Vec<str>) -> (bool, str) needs { std.sys.Process } {
     let cmd = std.sys.command(program.clone())
     for a in args {
         cmd.args.push(a.clone())
     }
-    let ok = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } => return false, std.sys.Nonzero { .. } => return false }
-    ok.status == .Code { code: 0u8 }
+    cmd.env = .Some(env.clone())
+    let out = std.sys.Process.run(cmd) catch { std.sys.IoError { .. } => return (false, "spawn failed"), std.sys.Nonzero { output } => return (false, output.stderr.trim().clone()) }
+    (out.status == .Code { code: 0u8 }, "")
 }
 
 pub fn clipboard_args(tool: str) -> Vec<str> {
@@ -81,16 +95,22 @@ pub fn deliver(cfg: verba.config.Config, session: str, text: str) -> str needs {
     } else {
         verba.log.err("output: failed to write last transcript")
     }
+    // Display tools need DISPLAY/WAYLAND_DISPLAY; a systemd daemon has
+    // neither, so pass a child env with the assignment derived from sockets.
+    let env = verba.platform.child_env(session.clone())
     if cfg.clipboard {
         let tool = verba.platform.first_available(verba.platform.clipboard_candidates(session.clone()))
         if tool == "" {
             verba.log.err("output: clipboard enabled but no wl-copy/xclip/xsel found")
             parts.push("clipboard-missing")
-        } else if run_with_stdin(tool.clone(), clipboard_args(tool.clone()), text.clone()) {
-            parts.push("clipboard($tool)")
         } else {
-            verba.log.err("output: clipboard tool $tool failed")
-            parts.push("clipboard-failed")
+            let (ok, detail) = run_with_stdin(tool.clone(), clipboard_args(tool.clone()), text.clone(), env.clone())
+            if ok {
+                parts.push("clipboard($tool)")
+            } else {
+                verba.log.err("output: clipboard tool $tool failed${if detail == "" { "" } else { ": $detail" }}")
+                parts.push("clipboard-failed")
+            }
         }
     }
     if cfg.autotype {
@@ -98,11 +118,14 @@ pub fn deliver(cfg: verba.config.Config, session: str, text: str) -> str needs {
         if tool == "" {
             verba.log.err("output: autotype enabled but no wtype/ydotool/xdotool found")
             parts.push("autotype-missing")
-        } else if run_tool(tool.clone(), autotype_args(tool.clone(), text.clone())) {
-            parts.push("autotype($tool)")
         } else {
-            verba.log.err("output: autotype tool $tool failed")
-            parts.push("autotype-failed")
+            let (ok, detail) = run_tool(tool.clone(), autotype_args(tool.clone(), text.clone()), env.clone())
+            if ok {
+                parts.push("autotype($tool)")
+            } else {
+                verba.log.err("output: autotype tool $tool failed${if detail == "" { "" } else { ": $detail" }}")
+                parts.push("autotype-failed")
+            }
         }
     }
     std.text.join(parts, "+")

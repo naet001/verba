@@ -73,6 +73,10 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
         let tool = verba.platform.first_available(verba.platform.autotype_candidates(session.clone()))
         failures = failures + report(tool != "", "autotype tool for $session${if tool == "" { "" } else { ": $tool" }}")
     }
+    if cfg.clipboard || cfg.autotype {
+        let assignment = verba.platform.display_assignment(session.clone())
+        failures = failures + report(assignment != "", "display reachable for $session${if assignment == "" { " (no DISPLAY/WAYLAND_DISPLAY and no session socket found; a systemd daemon needs Environment= in its unit — rerun: verba setup --install-service)" } else { ": $assignment" }}")
+    }
     let upath = unit_path()
     let (uok, udetail) = check_unit(upath.clone())
     if udetail == "not installed" {
