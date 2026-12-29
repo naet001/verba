@@ -19,24 +19,26 @@ fn run_with_stdin(program: str, args: Vec<str>, text: str, env: Vec<str>) -> (bo
     let child = std.sys.spawn_io(cmd, opts) catch { std.sys.IoError { .. } => return (false, "spawn failed") }
     let wrote = try { std.sys.IoChild.write_all(mut child, std.bytes.of_str(text.clone()))?; true } catch { std.sys.IoError { .. } => false }
     std.sys.IoChild.close_stdin(mut child)
-    // Drain stderr until EOF (child exit) so the failure cause is capturable;
-    // clipboard tools emit at most a line or two, well under the pipe size.
+    let exit: Option<std.sys.Exit> = try { std.sys.IoChild.wait_within(mut child, 5000000000)? } catch { std.sys.IoError { .. } => std.Option.None }
+    // Drain stderr that is already buffered, with a small bounded budget.
+    // Do NOT wait for EOF first: clipboard tools (xclip, wl-copy) fork a
+    // selection holder that inherits the stderr pipe and keeps it open
+    // indefinitely, so an EOF-wait burns the whole timeout on every success.
+    // Failure diagnostics are safe: tools print their error before exiting,
+    // so it is already in the pipe once wait_within returns.
     let errbuf = std.bytes.Bytes.with_capacity(4096)
     while true {
-        let n = try { std.sys.IoChild.read_stderr_within(mut child, mut errbuf, 500000000)? } catch { std.sys.IoError { .. } => 0 }
+        let n = try { std.sys.IoChild.read_stderr_within(mut child, mut errbuf, 10000000)? } catch { std.sys.IoError { .. } => 0 }
         if n == 0 {
             break
         }
     }
     let detail = std.text.from_utf8_lossy(errbuf.view_of()).trim().clone()
-    let result = try {
-        let exit = std.sys.IoChild.wait_within(mut child, 5000000000)?
-        match exit {
-            .Some(.Code { code: 0u8 }) => wrote,
-            .Some(_) => false,
-            .None => false,
-        }
-    } catch { std.sys.IoError { .. } => false }
+    let result = match exit {
+        .Some(.Code { code: 0u8 }) => wrote,
+        .Some(_) => false,
+        .None => false,
+    }
     // Consume the linear handle on every path (already exited or timed out).
     std.sys.IoChild.abort(move child)
     (result, detail)
