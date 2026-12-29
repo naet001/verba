@@ -135,6 +135,16 @@ pub fn apply_opts(base: verba.config.Config, opts: SetupOpts) -> verba.config.Co
     let cfg = base.clone()
     if opts.provider != "" {
         cfg.provider = opts.provider.clone()
+        // Switching providers without explicit model/key flags should pick
+        // up the new provider's defaults, not carry over e.g. a Deepgram
+        // model or stored key.
+        if opts.model == "" {
+            cfg.model = verba.config.default_model_for(cfg.provider.clone())
+        }
+        if opts.api_key_env == "" && opts.api_key == "" {
+            cfg.api_key_env = verba.config.default_api_key_env_for(cfg.provider.clone())
+            cfg.api_key = ""
+        }
     }
     if opts.model != "" {
         cfg.model = opts.model.clone()
@@ -229,13 +239,23 @@ fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) ne
     let cfg = base.clone()
     let lr = LineReader { pending: "", eof: false }
     std.sys.Stdio.eprintln("verba setup - press Enter to accept the value in [brackets]")
-    cfg.provider = prompt(mut lr, "Provider (only deepgram today)", cfg.provider.clone())
-    std.sys.Stdio.eprintln("Deepgram model: 1) nova-2   2) nova-3")
-    let mchoice = prompt(mut lr, "Model", "1")
-    if mchoice == "2" || mchoice == "nova-3" {
-        cfg.model = "nova-3"
+    cfg.provider = prompt(mut lr, "Provider (deepgram|gemini)", cfg.provider.clone())
+    if cfg.provider == "gemini" {
+        if cfg.model == "nova-2" || cfg.model == "nova-3" {
+            cfg.model = verba.config.default_model_for("gemini")
+        }
+        if cfg.api_key_env == "DEEPGRAM_API_KEY" {
+            cfg.api_key_env = verba.config.default_api_key_env_for("gemini")
+        }
+        cfg.model = prompt(mut lr, "Gemini model (e.g. gemini-2.5-flash)", cfg.model.clone())
     } else {
-        cfg.model = "nova-2"
+        std.sys.Stdio.eprintln("Deepgram model: 1) nova-2   2) nova-3")
+        let mchoice = prompt(mut lr, "Model", "1")
+        if mchoice == "2" || mchoice == "nova-3" {
+            cfg.model = "nova-3"
+        } else {
+            cfg.model = "nova-2"
+        }
     }
     let key_label = if cfg.api_key != "" { "API key (blank = keep existing)" } else { "API key (blank = use env var)" }
     let direct = prompt(mut lr, key_label, "")
@@ -350,7 +370,7 @@ pub fn run(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,
     let (opts, perr) = parse_setup_args(args.clone())
     if perr != "" {
         verba.log.err("setup: $perr")
-        std.sys.Stdio.eprintln("usage: verba setup [--non-interactive] [--dry-run] [--provider deepgram] [--model nova-2|nova-3] [--api-key-env VAR] [--audio auto|pipewire|pulse] [--encode none|opus|flac] [--transport http|curl] [--clipboard on|off] [--autotype on|off] [--bar auto|polybar|waybar|none] [--session auto|x11|wayland] [--install-service]")
+        std.sys.Stdio.eprintln("usage: verba setup [--non-interactive] [--dry-run] [--provider deepgram|gemini] [--model nova-2|nova-3|gemini-*] [--api-key-env VAR] [--audio auto|pipewire|pulse] [--encode none|opus|flac] [--transport http|curl] [--clipboard on|off] [--autotype on|off] [--bar auto|polybar|waybar|none] [--session auto|x11|wayland] [--install-service]")
         return 2
     }
     let base = verba.config.load_default()
@@ -473,6 +493,34 @@ test "service unit uses absolute paths without specifiers" {
 test "service unit quotes paths with spaces" {
     let u = service_unit("/home/u/my bin/verba", "/home/u/.local/state/verba/verba.log", "")
     assert u.contains("ExecStart=\"/home/u/my bin/verba\" daemon")
+}
+
+test "provider gemini flag applies gemini defaults" {
+    let args = Vec.new()
+    args.push("--non-interactive")
+    args.push("--provider")
+    args.push("gemini")
+    let (opts, err) = parse_setup_args(args)
+    assert err == ""
+    let cfg = apply_opts(verba.config.defaults(), opts)
+    assert cfg.provider == "gemini"
+    assert cfg.model == "gemini-2.5-flash"
+    assert cfg.api_key_env == "GEMINI_API_KEY"
+    assert verba.config.validate(cfg.clone()) == ""
+}
+
+test "provider gemini flag keeps explicit model and key env" {
+    let args = Vec.new()
+    args.push("--provider")
+    args.push("gemini")
+    args.push("--model")
+    args.push("gemini-2.5-pro")
+    args.push("--api-key-env")
+    args.push("MY_GEMINI_KEY")
+    let (opts, _) = parse_setup_args(args)
+    let cfg = apply_opts(verba.config.defaults(), opts)
+    assert cfg.model == "gemini-2.5-pro"
+    assert cfg.api_key_env == "MY_GEMINI_KEY"
 }
 
 test "parse encode flag" {

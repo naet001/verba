@@ -58,7 +58,7 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
         std.sys.Stdio.eprintln("[info] recorder program: $backend")
     }
     if cfg.transport == "curl" {
-        failures = failures + report(verba.platform.tool_exists("curl"), "curl (used for the Deepgram request)")
+        failures = failures + report(verba.platform.tool_exists("curl"), "curl (used for the ${cfg.provider} request)")
     } else {
         std.sys.Stdio.eprintln("[info] transport=http (persistent connection, curl not needed)")
     }

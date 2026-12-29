@@ -212,7 +212,7 @@ fn handle_command(
         }
         // Cache the provider IP (5 min) so warm toggles skip DNS entirely:
         // a single slow nameserver otherwise adds ~5s to some requests.
-        if eff_cfg.transport == "curl" && (dg_ip == "" || dg_ip_ns == 0 || now_ns > dg_ip_ns + 300000000000) {
+        if cfg.provider == "deepgram" && eff_cfg.transport == "curl" && (dg_ip == "" || dg_ip_ns == 0 || now_ns > dg_ip_ns + 300000000000) {
             let resolved = verba.stt.resolve_host_ipv4("api.deepgram.com")
             if resolved != "" {
                 dg_ip = resolved.clone()
