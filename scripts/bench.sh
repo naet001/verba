@@ -65,8 +65,17 @@ command -v "$BIN" >/dev/null 2>&1 || command -v "${BIN##*/}" >/dev/null 2>&1 \
   || die "verba binary not found (tried: $BIN) - build it first: blood build -o ./verba"
 [ -f "$CONFIG_FILE" ] || die "no config at $CONFIG_FILE - run: verba setup"
 
-if [ -z "${DEEPGRAM_API_KEY:-}" ] && ! grep -q 'api_key' "$CONFIG_FILE"; then
-  die "no API key found (set DEEPGRAM_API_KEY or store one in $CONFIG_FILE via verba setup)"
+# Provider + key env come from the config so the same script benches
+# Deepgram and Gemini (Groq once it lands).
+PROVIDER=$(grep -E '^[[:space:]]*name[[:space:]]*=' "$CONFIG_FILE" 2>/dev/null | head -1 | sed -E 's/.*=[[:space:]]*"?([^"]+)"?.*/\1/' | tr -d ' \r')
+[ -n "$PROVIDER" ] || PROVIDER="deepgram"
+API_KEY_ENV=$(grep -E '^[[:space:]]*api_key_env[[:space:]]*=' "$CONFIG_FILE" 2>/dev/null | head -1 | sed -E 's/.*=[[:space:]]*"?([^"]+)"?.*/\1/' | tr -d ' \r')
+if [ -z "$API_KEY_ENV" ]; then
+  if [ "$PROVIDER" = "gemini" ]; then API_KEY_ENV="GEMINI_API_KEY"; else API_KEY_ENV="DEEPGRAM_API_KEY"; fi
+fi
+
+if [ -z "${!API_KEY_ENV:-}" ] && ! grep -qE '^[[:space:]]*api_key[[:space:]]*=' "$CONFIG_FILE"; then
+  die "no API key found (set $API_KEY_ENV or store one in $CONFIG_FILE via verba setup)"
 fi
 
 FAKE_DIR=""
@@ -78,15 +87,22 @@ trap cleanup EXIT
 
 if [ "$FAKE" = 1 ]; then
   FAKE_DIR=$(mktemp -d)
-  cat > "$FAKE_DIR/curl" <<'EOF'
+  # Note: the fake curl shim only bites when the config uses
+  # transport = "curl"; transport = "http" talks to the real API.
+  if [ "$PROVIDER" = "gemini" ]; then
+    FAKE_RESPONSE='{"candidates":[{"content":{"parts":[{"text":"benchmark phrase"}]}}]}'
+  else
+    FAKE_RESPONSE='{"results":{"channels":[{"alternatives":[{"transcript":"benchmark phrase","confidence":0.99}]}]}}'
+  fi
+  cat > "$FAKE_DIR/curl" <<EOF
 #!/bin/sh
-printf '%s' '{"results":{"channels":[{"alternatives":[{"transcript":"benchmark phrase","confidence":0.99}]}]}}'
+printf '%s' '$FAKE_RESPONSE'
 EOF
   chmod +x "$FAKE_DIR/curl"
   export PATH="$FAKE_DIR:$PATH"
   # The daemon reads the key from its own environment (or config); make sure
   # a freshly spawned daemon finds a dummy key in fake mode.
-  [ -z "${DEEPGRAM_API_KEY:-}" ] && export DEEPGRAM_API_KEY=bench-fake-key
+  [ -z "${!API_KEY_ENV:-}" ] && export "${API_KEY_ENV}=bench-fake-key"
 fi
 
 starts=()
@@ -123,7 +139,7 @@ stats() { # $1 = label, rest = values
     "$label" "$median" "$p95" "$(printf '%s\n' "$sorted" | head -1)" "$(printf '%s\n' "$sorted" | tail -1)" "$#"
 }
 
-mode_note="real Deepgram"
+mode_note="real $PROVIDER"
 [ "$FAKE" = 1 ] && mode_note="fake curl (local overhead only)"
 echo "benchmarking verba e2e latency [$mode_note] cycles=$N warmup=$WARMUP gap=${GAP}s" >&2
 

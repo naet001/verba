@@ -88,7 +88,7 @@ after every edit, not just before committing.
 | `src/app.blood` | CLI dispatch: `toggle` / `daemon` / `cancel` / `status` / `doctor` / `config` / `setup` |
 | `src/daemon.blood` | Resident daemon: loopback TCP IPC, state machine, transcription pipeline |
 | `src/client.blood` | Thin `toggle` client: reads the daemon port, sends one command |
-| `src/stt.blood` | Pluggable speech-to-text providers (Deepgram today): dispatch, HTTP/curl transports, timing |
+| `src/stt.blood` | Pluggable speech-to-text providers (Deepgram, Gemini): dispatch, HTTP/curl transports, timing |
 | `src/audio.blood` | Recorder resolution (`pw-record` / `parec` / `ffmpeg`), WAV wrapping, opus/flac encoding |
 | `src/config.blood` | Config types, TOML render/parse, validation |
 | `src/setup.blood` | `verba setup`: interactive wizard, non-interactive flags, systemd `--user` unit |
