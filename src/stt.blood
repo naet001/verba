@@ -201,6 +201,26 @@ pub fn is_transport_kind(kind: str) -> bool {
     kind == "network" || kind == "dns" || kind == "tls" || kind == "timeout" || kind == "connect"
 }
 
+// Whether reusing the pooled http connection is worthwhile: Deepgram's edge
+// closes idle keep-alive sockets after only ~2-5s, so a connection idle
+// longer than 2s is presumed stale — a fresh curl dial (~1.6s) then beats
+// the multi-second stall/failure of attempting the dead socket. Never-used
+// (last_ok_ns == 0) tries http once (fresh dial inside execute) so rapid
+// repeats can still warm the pool.
+pub fn http_reuse_worthwhile(last_ok_ns: u64, now_ns: u64) -> bool {
+    if last_ok_ns == 0 {
+        return true
+    }
+    now_ns > last_ok_ns && now_ns - last_ok_ns < 2000000000
+}
+
+test "http reuse worthwhile only within 2s of last success" {
+    assert http_reuse_worthwhile(0, 100000000000)
+    assert http_reuse_worthwhile(100000000000, 101000000000)
+    assert !http_reuse_worthwhile(100000000000, 103000000000)
+    assert !http_reuse_worthwhile(100000000000, 100000000000)
+}
+
 // Transcribe through the configured provider.
 // Only Deepgram is wired today; register new providers in this dispatch.
 // transport=http uses a pooled persistent HTTPS connection (via http.Client);

@@ -46,6 +46,7 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
     let last_done_ns: u64 = 0
     let dg_ip: str = ""
     let dg_ip_ns: u64 = 0
+    let last_http_ok_ns: u64 = 0
     while true {
         let accepted: Option<std.os.Fd> = try { std.Option.Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => std.Option.None }
         match accepted {
@@ -66,7 +67,7 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
                 let raw = read_command(fd)
                 let cmdline = raw.trim().clone()
                 let cfg_now = verba.config.load_default()
-                let response = handle_command(cmdline, cfg_now.clone(), session.clone(), backend.clone(), audio_path.clone(), mut mode, mut recorder_pid, mut frame, mut last_done_ns, mut dg_ip, mut dg_ip_ns)
+                let response = handle_command(cmdline, cfg_now.clone(), session.clone(), backend.clone(), audio_path.clone(), mut mode, mut recorder_pid, mut frame, mut last_done_ns, mut dg_ip, mut dg_ip_ns, mut last_http_ok_ns)
                 let _ = try { std.sys.Net.send(fd, std.bytes.of_str(response.clone()))?; () } catch { std.sys.IoError { .. } => () }
                 std.sys.Net.close_quiet(move fd)
             }
@@ -88,6 +89,7 @@ fn handle_command(
     mut last_done_ns: u64,
     mut dg_ip: str,
     mut dg_ip_ns: u64,
+    mut last_http_ok_ns: u64,
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client } {
     if cmdline == "PING" {
         return "OK ${verba.types.mode_name(mode)}"
@@ -150,10 +152,18 @@ fn handle_command(
         } else {
             upload_path.clone()
         }
+        // Deepgram closes idle keep-alive sockets after ~2-5s; a pooled http
+        // connection idle longer than 2s is presumed stale, so dial fresh via
+        // curl instead of paying the stall/failure of the dead socket.
+        let now_ns = std.sys.Clock.now()
+        let eff_cfg = cfg.clone()
+        if eff_cfg.transport == "http" && !verba.stt.http_reuse_worthwhile(last_http_ok_ns.clone(), now_ns.clone()) {
+            eff_cfg.transport = "curl"
+            verba.log.info("http connection idle too long; using fresh curl")
+        }
         // Cache the provider IP (5 min) so warm toggles skip DNS entirely:
         // a single slow nameserver otherwise adds ~5s to some requests.
-        let now_ns = std.sys.Clock.now()
-        if cfg.transport == "curl" && (dg_ip == "" || dg_ip_ns == 0 || now_ns > dg_ip_ns + 300000000000) {
+        if eff_cfg.transport == "curl" && (dg_ip == "" || dg_ip_ns == 0 || now_ns > dg_ip_ns + 300000000000) {
             let resolved = verba.stt.resolve_host_ipv4("api.deepgram.com")
             if resolved != "" {
                 dg_ip = resolved.clone()
@@ -163,14 +173,14 @@ fn handle_command(
         }
         let api_key = verba.config.resolved_api_key(cfg.clone())
         verba.log.info("transcribing via ${cfg.provider}/${cfg.model} ...")
-        let first = verba.stt.transcribe(cfg.clone(), send_path.clone(), api_key.clone(), dg_ip.clone())
+        let first = verba.stt.transcribe(eff_cfg.clone(), send_path.clone(), api_key.clone(), dg_ip.clone())
         let result: Result<verba.stt.Transcript, verba.stt.SttError> = match first {
             .Err(e) => {
                 if e.kind == "network" && dg_ip != "" {
                     verba.log.warn("transcribe failed with cached IP; retrying with normal DNS")
                     dg_ip = ""
                     dg_ip_ns = 0
-                    verba.stt.transcribe(cfg.clone(), send_path.clone(), api_key.clone(), "")
+                    verba.stt.transcribe(eff_cfg.clone(), send_path.clone(), api_key.clone(), "")
                 } else {
                     .Err { error: e }
                 }
@@ -180,6 +190,9 @@ fn handle_command(
         last_done_ns = std.sys.Clock.now()
         match result {
             .Ok(t) => {
+                if t.timing.starts_with("http[") {
+                    last_http_ok_ns = std.sys.Clock.now()
+                }
                 let summary = verba.output.deliver(cfg.clone(), session.clone(), t.text.clone())
                 let timing_note = if t.timing == "" { "" } else { " ${t.timing}" }
                 verba.log.info("transcribed in ${t.duration_ms}ms chars=${t.text.len()} via $summary$timing_note")
