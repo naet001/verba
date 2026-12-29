@@ -13,7 +13,7 @@ fn read_audio(path: str) -> Vec<u8> needs { std.sys.Fs } {
     std.sys.Fs.read(path) catch { std.sys.IoError { .. } => Vec.new() }
 }
 
-pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client } {
+pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client, std.tasks.Tasks } {
     let cfg = verba.config.load_default()
     let verr = verba.config.validate(cfg.clone())
     if verr != "" {
@@ -47,6 +47,38 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
     let dg_ip: str = ""
     let dg_ip_ns: u64 = 0
     let last_http_ok_ns: u64 = 0
+    let last_ping_ns: u64 = 0
+    // Async keepalive: one long-lived forked worker pinging while the atomic
+    // listening flag is set, reporting via atomics. The accept loop only
+    // polls them, so a ping can never delay toggle handling.
+    let ping_done_ns = std.sync.Atomic.new<u64>(0u64)
+    let ping_ok = std.sync.Atomic.new<u64>(0u64)
+    let listening_flag = std.sync.Atomic.new<u64>(0u64)
+    let use_ping = cfg.transport == "http"
+    scope {
+    let worker = fork {
+        let wp_last: u64 = 0
+        let wp_blocked = false
+        while true {
+            if listening_flag.load(std.sync.Ordering.SeqCst) == 1 && use_ping && !wp_blocked {
+                let now_ns = std.sys.Clock.now()
+                if verba.stt.keepalive_due(wp_last.clone(), now_ns.clone()) {
+                    let ok = verba.stt.http_keepalive()
+                    let done_ns = std.sys.Clock.now()
+                    ping_ok.store(if ok { 1u64 } else { 0u64 }, std.sync.Ordering.SeqCst)
+                    ping_done_ns.store(done_ns.clone(), std.sync.Ordering.SeqCst)
+                    wp_last = done_ns
+                    if !ok {
+                        wp_blocked = true
+                    }
+                }
+            } else {
+                wp_blocked = false
+            }
+            let slept = try { std.tasks.sleep(std.time.millis(50))?; true } catch { std.tasks.Cancelled { .. } => break }
+        }
+        true
+    }
     while true {
         let accepted: Option<std.os.Fd> = try { std.Option.Some(std.sys.Net.accept_nonblocking(listener)?) } catch { std.sys.IoError { .. } => std.Option.None }
         match accepted {
@@ -60,10 +92,25 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
                         verba.spectrum.fake_wave(frame, cfg.spectrum_bars)
                     }
                     let _ = verba.state.write_state(verba.state.State { mode: .Listening, spectrum: spec, text: "", error: "" })
+                    // Signal the keepalive worker and harvest its last result.
+                    listening_flag.store(1u64, std.sync.Ordering.SeqCst)
+                    let done_ns = ping_done_ns.load(std.sync.Ordering.SeqCst)
+                    if done_ns != 0 && done_ns != last_ping_ns {
+                        if ping_ok.load(std.sync.Ordering.SeqCst) == 1 {
+                            last_http_ok_ns = done_ns
+                        } else {
+                            last_http_ok_ns = 0
+                        }
+                        last_ping_ns = done_ns
+                    }
+                } else {
+                    listening_flag.store(0u64, std.sync.Ordering.SeqCst)
                 }
                 std.time.sleep(std.time.millis(90))
             }
             .Some(fd) => {
+                // Stop warming before handling the command (esp. toggle-stop).
+                listening_flag.store(0u64, std.sync.Ordering.SeqCst)
                 let raw = read_command(fd)
                 let cmdline = raw.trim().clone()
                 let cfg_now = verba.config.load_default()
@@ -72,6 +119,8 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
                 std.sys.Net.close_quiet(move fd)
             }
         }
+    }
+    std.tasks.Task.cancel(move worker)
     }
     std.sys.Net.close_quiet(move listener)
     0

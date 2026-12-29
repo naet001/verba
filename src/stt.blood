@@ -221,6 +221,31 @@ test "http reuse worthwhile only within 2s of last success" {
     assert !http_reuse_worthwhile(100000000000, 100000000000)
 }
 
+// Keepalive cadence: Deepgram closes idle sockets after ~2-5s, so ping every
+// 1s while a recording is in progress to keep the pooled connection warm for
+// the transcribe at stop. Never-pinged (0) is due immediately.
+pub fn keepalive_due(last_ping_ns: u64, now_ns: u64) -> bool {
+    last_ping_ns == 0 || now_ns > last_ping_ns + 1000000000
+}
+
+test "keepalive due immediately, then every 1s" {
+    assert keepalive_due(0, 500000000000)
+    assert !keepalive_due(100000000000, 100500000000)
+    assert keepalive_due(100000000000, 101500000000)
+}
+
+// Cheap HEAD on the pooled connection to reset the server's idle timer.
+// Any HTTP response (even 401/404) proves the socket is alive; only a
+// transport error counts as dead. Tight timeouts bound the worst case when
+// the ping itself has to redial a stale socket.
+pub fn http_keepalive() -> bool needs { http.Client } {
+    let req0 = http.ClientRequest.head("https://api.deepgram.com/v1/listen")
+    let req = req0.with_timeout(http.ClientTimeout { connect_ms: 2000, headers_ms: 2000, total_ms: 3000, idle_ms: 2000 })
+    let resp = http.Client.execute(req) catch { http.ClientError.Request { .. } => return false, http.ClientError.Response { .. } => return true }
+    let _ = resp.status
+    true
+}
+
 // Transcribe through the configured provider.
 // Only Deepgram is wired today; register new providers in this dispatch.
 // transport=http uses a pooled persistent HTTPS connection (via http.Client);
