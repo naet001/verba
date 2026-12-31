@@ -19,7 +19,7 @@ is pre-1.0 (no stability guarantees yet).
 ### Added
 
 - Google Gemini STT provider (`provider = "gemini"`, default model
-  `gemini-2.5-flash`, `GEMINI_API_KEY`): audio is sent base64-encoded via
+  `gemini-3.1-flash-lite`, `GEMINI_API_KEY`): audio is sent base64-encoded via
   `generateContent` behind the same pluggable registry as Deepgram, with
   `transport = "http"` (persistent HTTPS) and curl fallback, provider-specific
   model validation (`gemini-*`), and `verba setup` / `verba doctor` support

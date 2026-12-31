@@ -130,12 +130,30 @@ pub fn extract_json_string(json: str, start: u64) -> (str, u64) {
 // is absent (error bodies, safety blocks, malformed JSON).
 pub fn extract_gemini_text(json: str) -> str {
     let cand = json.find("\"candidates\"") catch { NotFound { .. } => return "" }
-    let needle = "\"text\":\""
+    // The key needle tolerates pretty-printed JSON ("text": "…" with a
+    // space after the colon, as the live API returns), not just compact.
+    let needle = "\"text\""
     let out = ""
     let pos = cand
     while pos < json.len() {
         let at = json.find_from(needle, pos) catch { NotFound { .. } => break }
-        let (value, end) = extract_json_string(json, at + needle.len() - 1)
+        let p = at + needle.len()
+        while p < json.len() && (json.byte(p) == 32u8 || json.byte(p) == 9u8 || json.byte(p) == 10u8 || json.byte(p) == 13u8) {
+            p = p + 1
+        }
+        if p >= json.len() || json.byte(p) != 58u8 {
+            pos = at + needle.len()
+            continue
+        }
+        p = p + 1
+        while p < json.len() && (json.byte(p) == 32u8 || json.byte(p) == 9u8 || json.byte(p) == 10u8 || json.byte(p) == 13u8) {
+            p = p + 1
+        }
+        if p >= json.len() || json.byte(p) != 34u8 {
+            pos = at + needle.len()
+            continue
+        }
+        let (value, end) = extract_json_string(json, p)
         out.push(value)
         pos = end
     }
@@ -674,6 +692,15 @@ test "extract gemini text from response parts" {
     assert extract_gemini_text(esc) == "say \"hi\"\nnow"
     assert extract_gemini_text("{}") == ""
     assert extract_gemini_text("{\"error\":{\"message\":\"bad key\"}}") == ""
+}
+
+test "extract gemini text tolerates pretty-printed json" {
+    // The live API returns pretty-printed JSON (space after the colon),
+    // unlike the compact fixtures above.
+    let pretty = "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"text\": \"hello world\"\n          }\n        ]\n      }\n    }\n  ]\n}"
+    assert extract_gemini_text(pretty) == "hello world"
+    let spaced = "{ \"candidates\" : [ { \"content\" : { \"parts\" : [ { \"text\" : \"hi there\" } ] } } ] }"
+    assert extract_gemini_text(spaced) == "hi there"
 }
 
 test "clean gemini text strips preamble and quotes" {

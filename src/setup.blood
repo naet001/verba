@@ -247,7 +247,7 @@ fn fill_interactive(base: verba.config.Config) -> (verba.config.Config, bool) ne
         if cfg.api_key_env == "DEEPGRAM_API_KEY" {
             cfg.api_key_env = verba.config.default_api_key_env_for("gemini")
         }
-        cfg.model = prompt(mut lr, "Gemini model (e.g. gemini-2.5-flash)", cfg.model.clone())
+        cfg.model = prompt(mut lr, "Gemini model (e.g. gemini-3.1-flash-lite)", cfg.model.clone())
     } else {
         std.sys.Stdio.eprintln("Deepgram model: 1) nova-2   2) nova-3")
         let mchoice = prompt(mut lr, "Model", "1")
@@ -504,7 +504,7 @@ test "provider gemini flag applies gemini defaults" {
     assert err == ""
     let cfg = apply_opts(verba.config.defaults(), opts)
     assert cfg.provider == "gemini"
-    assert cfg.model == "gemini-2.5-flash"
+    assert cfg.model == "gemini-3.1-flash-lite"
     assert cfg.api_key_env == "GEMINI_API_KEY"
     assert verba.config.validate(cfg.clone()) == ""
 }

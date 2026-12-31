@@ -66,14 +66,14 @@ pub fn is_valid_model_for(provider: str, model: str) -> bool {
 
 pub fn model_hint_for(provider: str) -> str {
     if provider == "gemini" {
-        return "expected a gemini-* model (e.g. gemini-2.5-flash)"
+        return "expected a gemini-* model (e.g. gemini-3.1-flash-lite)"
     }
     "choose nova-2 or nova-3"
 }
 
 pub fn default_model_for(provider: str) -> str {
     if provider == "gemini" {
-        return "gemini-2.5-flash"
+        return "gemini-3.1-flash-lite"
     }
     "nova-2"
 }
@@ -362,7 +362,7 @@ test "provider.gemini section keys are parsed" {
 
 test "gemini provider name alone gets gemini defaults" {
     let parsed = parse_toml("[provider]\nname = \"gemini\"\n")
-    assert parsed.model == "gemini-2.5-flash"
+    assert parsed.model == "gemini-3.1-flash-lite"
     assert parsed.api_key_env == "GEMINI_API_KEY"
 }
 

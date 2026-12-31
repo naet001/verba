@@ -138,20 +138,20 @@ with `curl` as an automatic fallback.
   audio is uploaded as-is; the daemon caches the resolved Deepgram IP for
   curl `--resolve`.
 - **Google Gemini** (`provider = "gemini"`, model `gemini-*`, default
-  `gemini-2.5-flash`): audio is base64-encoded into a `generateContent`
+  `gemini-3.1-flash-lite`): audio is base64-encoded into a `generateContent`
   request (`inlineData` with the audio MIME type) and the reply text is
   used as the transcript. Empty or refusal replies surface as
   `empty_transcript`. Only the configured Gemini endpoint receives audio.
 
 ```sh
 export GEMINI_API_KEY=...
-verba setup --non-interactive --provider gemini --model gemini-2.5-flash
+verba setup --non-interactive --provider gemini --model gemini-3.1-flash-lite
 ```
 
 ```toml
 [provider]
 name = "gemini"
-model = "gemini-2.5-flash"
+model = "gemini-3.1-flash-lite"
 
 [provider.gemini]
 transport = "http"
