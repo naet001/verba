@@ -66,12 +66,16 @@ command -v "$BIN" >/dev/null 2>&1 || command -v "${BIN##*/}" >/dev/null 2>&1 \
 [ -f "$CONFIG_FILE" ] || die "no config at $CONFIG_FILE - run: verba setup"
 
 # Provider + key env come from the config so the same script benches
-# Deepgram and Gemini (Groq once it lands).
+# Deepgram, Gemini, and Groq.
 PROVIDER=$(grep -E '^[[:space:]]*name[[:space:]]*=' "$CONFIG_FILE" 2>/dev/null | head -1 | sed -E 's/.*=[[:space:]]*"?([^"]+)"?.*/\1/' | tr -d ' \r')
 [ -n "$PROVIDER" ] || PROVIDER="deepgram"
 API_KEY_ENV=$(grep -E '^[[:space:]]*api_key_env[[:space:]]*=' "$CONFIG_FILE" 2>/dev/null | head -1 | sed -E 's/.*=[[:space:]]*"?([^"]+)"?.*/\1/' | tr -d ' \r')
 if [ -z "$API_KEY_ENV" ]; then
-  if [ "$PROVIDER" = "gemini" ]; then API_KEY_ENV="GEMINI_API_KEY"; else API_KEY_ENV="DEEPGRAM_API_KEY"; fi
+  case "$PROVIDER" in
+    gemini) API_KEY_ENV="GEMINI_API_KEY" ;;
+    groq) API_KEY_ENV="GROQ_API_KEY" ;;
+    *) API_KEY_ENV="DEEPGRAM_API_KEY" ;;
+  esac
 fi
 
 if [ -z "${!API_KEY_ENV:-}" ] && ! grep -qE '^[[:space:]]*api_key[[:space:]]*=' "$CONFIG_FILE"; then
@@ -88,9 +92,12 @@ trap cleanup EXIT
 if [ "$FAKE" = 1 ]; then
   FAKE_DIR=$(mktemp -d)
   # Note: the fake curl shim only bites when the config uses
-  # transport = "curl"; transport = "http" talks to the real API.
+  # transport = "curl" (Groq always uses curl for its multipart upload);
+  # transport = "http" talks to the real API for Deepgram/Gemini.
   if [ "$PROVIDER" = "gemini" ]; then
     FAKE_RESPONSE='{"candidates":[{"content":{"parts":[{"text":"benchmark phrase"}]}}]}'
+  elif [ "$PROVIDER" = "groq" ]; then
+    FAKE_RESPONSE='{"text":"benchmark phrase"}'
   else
     FAKE_RESPONSE='{"results":{"channels":[{"alternatives":[{"transcript":"benchmark phrase","confidence":0.99}]}]}}'
   fi

@@ -130,9 +130,10 @@ end-to-end stop→transcript latency so you can A/B it.
 ## Providers
 
 The STT layer is a small registry (`src/stt.blood`): `transcribe()` dispatches
-on the configured provider name with a normalized result/error type. Both
-providers default to a persistent HTTPS connection (`transport = "http"`),
-with `curl` as an automatic fallback.
+on the configured provider name with a normalized result/error type. Deepgram
+and Gemini default to a persistent HTTPS connection (`transport = "http"`),
+with `curl` as an automatic fallback. Groq always uses the curl transport
+(multipart upload); `transport = "http"` is ignored (with a warning) for it.
 
 - **Deepgram** (`provider = "deepgram"`, models `nova-2` / `nova-3`):
   audio is uploaded as-is; the daemon caches the resolved Deepgram IP for
@@ -142,6 +143,12 @@ with `curl` as an automatic fallback.
   request (`inlineData` with the audio MIME type) and the reply text is
   used as the transcript. Empty or refusal replies surface as
   `empty_transcript`. Only the configured Gemini endpoint receives audio.
+- **Groq Whisper** (`provider = "groq"`, models `whisper-*`, default
+  `whisper-large-v3-turbo`): audio is uploaded as multipart form data to
+  Groq's OpenAI-compatible `/audio/transcriptions` endpoint and the
+  top-level `text` field of the JSON reply is used as the transcript.
+  Always uses curl (`-F file=@…`); the pooled `http` transport is not used.
+  Only the configured Groq endpoint receives audio.
 
 ```sh
 export GEMINI_API_KEY=...
@@ -158,8 +165,24 @@ transport = "http"
 api_key_env = "GEMINI_API_KEY"
 ```
 
+```sh
+export GROQ_API_KEY=...
+verba setup --non-interactive --provider groq --model whisper-large-v3-turbo
+```
+
+```toml
+[provider]
+name = "groq"
+model = "whisper-large-v3-turbo"
+
+[provider.groq]
+transport = "curl"
+api_key_env = "GROQ_API_KEY"
+```
+
 Model validation is provider-specific: Deepgram accepts only
-`nova-2` / `nova-3`, Gemini accepts the `gemini-*` family. To add a provider
+`nova-2` / `nova-3`, Gemini accepts the `gemini-*` family, Groq accepts
+the `whisper-*` family. To add a provider
 later: implement it behind the same dispatch, register the name in
 `known_providers()`, and add its config keys — daemon, bar, and output code
 stay untouched.

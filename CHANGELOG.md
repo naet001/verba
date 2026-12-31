@@ -24,6 +24,12 @@ is pre-1.0 (no stability guarantees yet).
   `transport = "http"` (persistent HTTPS) and curl fallback, provider-specific
   model validation (`gemini-*`), and `verba setup` / `verba doctor` support
   (closes #4).
+- Groq Whisper STT provider (`provider = "groq"`, default model
+  `whisper-large-v3-turbo`, `GROQ_API_KEY`): audio is uploaded as
+  multipart form data to Groq's OpenAI-compatible transcription endpoint
+  via curl behind the same pluggable registry, with provider-specific
+  model validation (`whisper-*`) and `verba setup` / `verba doctor`
+  support (refs #3).
 - Animated STT indicator in polybar/waybar `--follow` output: while
   transcribing, a pulse sweeps across the spectrum bars (animated
   client-side in the follow loop, since the daemon blocks during
