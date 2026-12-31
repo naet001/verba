@@ -10,7 +10,7 @@ fn tail(args: Vec<str>, from: u64) -> Vec<str> {
     v
 }
 
-pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client } fails { std.sys.IoError } {
+pub fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, http.Client, std.tasks.Tasks } fails { std.sys.IoError } {
     if args.len() == 0 {
         print_usage()
         return 0
