@@ -22,6 +22,7 @@ pub fn known_providers() -> Vec<str> {
     let v = Vec.new()
     v.push("deepgram")
     v.push("gemini")
+    v.push("groq")
     v
 }
 
@@ -241,6 +242,20 @@ pub fn base64_encode(bytes: [u8]) -> str {
 
 pub fn gemini_url(model: str) -> str {
     "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+}
+
+pub fn groq_url() -> str {
+    "https://api.groq.com/openai/v1/audio/transcriptions"
+}
+
+// Pull the top-level "text":"..." value out of a Groq Whisper response
+// (OpenAI transcription shape). Reuses extract_json_string so JSON escapes
+// in the transcript are handled. Returns "" when the field is absent.
+pub fn extract_groq_text(json: str) -> str {
+    let needle = "\"text\":\""
+    let at = json.find(needle) catch { NotFound { .. } => return "" }
+    let (value, _) = extract_json_string(json, at + needle.len() - 1)
+    value
 }
 
 pub fn gemini_prompt(language: str) -> str {
@@ -475,6 +490,12 @@ pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str, resol
         }
         return transcribe_gemini_curl(cfg.clone(), audio_path.clone(), api_key.clone())
     }
+    if cfg.provider == "groq" {
+        if cfg.transport == "http" {
+            verba.log.warn("groq provider uses the curl transport (multipart upload); ignoring transport = \"http\"")
+        }
+        return transcribe_groq_curl(cfg.clone(), audio_path.clone(), api_key.clone())
+    }
     if cfg.provider != "deepgram" {
         return .Err { error: err("bad_request", "unknown provider: ${cfg.provider}", 0) }
     }
@@ -565,6 +586,53 @@ fn transcribe_gemini_curl(cfg: verba.config.Config, audio_path: str, api_key: st
     }
     let timing_label = if timing == "" { "" } else { "curl[$timing]" }
     gemini_transcript(cfg.clone(), body_text.clone(), out.elapsed_ms, timing_label.clone(), code)
+}
+
+// Trimmed transcript text from a Groq Whisper response body, or "".
+pub fn groq_transcript_text(body_text: str) -> str {
+    extract_groq_text(body_text.clone()).trim().clone()
+}
+
+fn transcribe_groq_curl(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { std.sys.Process } {
+    if api_key == "" {
+        return .Err { error: err("auth", "missing API key (set ${cfg.api_key_env} or run verba setup)", 0) }
+    }
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("-m")
+    cmd.args.push("120")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("Authorization: Bearer $api_key")
+    cmd.args.push("-w")
+    cmd.args.push("\n__VERBA_TIMING__ dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total} up=%{size_upload} down=%{size_download} code=%{http_code}")
+    cmd.args.push("-F")
+    cmd.args.push("file=@$audio_path")
+    cmd.args.push("-F")
+    cmd.args.push("model=${cfg.model}")
+    cmd.args.push("-F")
+    cmd.args.push("response_format=json")
+    if cfg.language != "" {
+        cmd.args.push("-F")
+        cmd.args.push("language=${cfg.language}")
+    }
+    cmd.args.push(groq_url())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return .Err { error: err("network", "curl failed to run (is curl installed?)", 0) },
+        std.sys.Nonzero { output } => return .Err { error: err("network", "curl exited non-zero: ${snippet(output.stderr.clone())}", 0) },
+    }
+    let (body_text, timing) = split_timing(out.stdout.clone())
+    let code = timing_code(timing.clone())
+    if code >= 400 {
+        return .Err { error: err(http_error_kind(code), "provider HTTP $code: ${snippet(body_text.clone())}", code) }
+    }
+    let text = groq_transcript_text(body_text.clone())
+    if text == "" {
+        return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(body_text.clone())}", code) }
+    }
+    let timing_label = if timing == "" { "" } else { "curl[$timing]" }
+    .Ok { value: Transcript { text: text.clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: out.elapsed_ms, timing: timing_label.clone() } }
 }
 
 fn transcribe_http(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { http.Client, std.sys.Fs, std.sys.Clock } {
@@ -664,7 +732,20 @@ test "extract transcript missing is empty" {
 test "known providers lists deepgram" {
     assert is_known("deepgram")
     assert is_known("gemini")
+    assert is_known("groq")
     assert !is_known("openai")
+}
+
+test "extract groq text from whisper-shaped json" {
+    let json = "{\"text\":\"hello world\",\"usage\":{\"seconds\":2}}"
+    assert extract_groq_text(json) == "hello world"
+    let esc = "{\"text\":\"say \\\"hi\\\"\\nnow\"}"
+    assert extract_groq_text(esc) == "say \"hi\"\nnow"
+    assert extract_groq_text("{}") == ""
+    assert extract_groq_text("{\"error\":{\"message\":\"bad key\"}}") == ""
+    assert groq_url() == "https://api.groq.com/openai/v1/audio/transcriptions"
+    assert groq_transcript_text("{\"text\":\"  hi  \"}") == "hi"
+    assert groq_transcript_text("{\"text\":\"   \"}") == ""
 }
 
 test "base64 encode known vectors" {

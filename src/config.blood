@@ -57,9 +57,31 @@ pub fn is_valid_gemini_model(model: str) -> bool {
     true
 }
 
+// Groq Whisper model names are versioned and new ones appear regularly, so
+// validation accepts the whisper-* family (lowercase letters, digits, dot,
+// dash) rather than a brittle exact allowlist.
+pub fn is_valid_groq_model(model: str) -> bool {
+    if !model.starts_with("whisper-") {
+        return false
+    }
+    if model.len() <= 8 {
+        return false
+    }
+    for ch in model.chars() {
+        let ok = (ch >= 97u32 && ch <= 122u32) || (ch >= 48u32 && ch <= 57u32) || ch == 45u32 || ch == 46u32
+        if !ok {
+            return false
+        }
+    }
+    true
+}
+
 pub fn is_valid_model_for(provider: str, model: str) -> bool {
     if provider == "gemini" {
         return is_valid_gemini_model(model)
+    }
+    if provider == "groq" {
+        return is_valid_groq_model(model)
     }
     is_valid_model(model)
 }
@@ -68,6 +90,9 @@ pub fn model_hint_for(provider: str) -> str {
     if provider == "gemini" {
         return "expected a gemini-* model (e.g. gemini-3.1-flash-lite)"
     }
+    if provider == "groq" {
+        return "expected a whisper-* model (e.g. whisper-large-v3-turbo)"
+    }
     "choose nova-2 or nova-3"
 }
 
@@ -75,12 +100,18 @@ pub fn default_model_for(provider: str) -> str {
     if provider == "gemini" {
         return "gemini-3.1-flash-lite"
     }
+    if provider == "groq" {
+        return "whisper-large-v3-turbo"
+    }
     "nova-2"
 }
 
 pub fn default_api_key_env_for(provider: str) -> str {
     if provider == "gemini" {
         return "GEMINI_API_KEY"
+    }
+    if provider == "groq" {
+        return "GROQ_API_KEY"
     }
     "DEEPGRAM_API_KEY"
 }
@@ -135,16 +166,16 @@ fn apply_kv(mut cfg: Config, key: str, value: str) {
     if key == "provider" || key == "provider.name" {
         cfg.provider = v.clone()
     }
-    if key == "model" || key == "provider.model" || key == "deepgram.model" || key == "provider.deepgram.model" || key == "gemini.model" || key == "provider.gemini.model" {
+    if key == "model" || key == "provider.model" || key == "deepgram.model" || key == "provider.deepgram.model" || key == "gemini.model" || key == "provider.gemini.model" || key == "groq.model" || key == "provider.groq.model" {
         cfg.model = v.clone()
     }
-    if key == "api_key_env" || key == "provider.api_key_env" || key == "deepgram.api_key_env" || key == "provider.deepgram.api_key_env" || key == "gemini.api_key_env" || key == "provider.gemini.api_key_env" {
+    if key == "api_key_env" || key == "provider.api_key_env" || key == "deepgram.api_key_env" || key == "provider.deepgram.api_key_env" || key == "gemini.api_key_env" || key == "provider.gemini.api_key_env" || key == "groq.api_key_env" || key == "provider.groq.api_key_env" {
         cfg.api_key_env = v.clone()
     }
-    if key == "api_key" || key == "provider.api_key" || key == "deepgram.api_key" || key == "provider.deepgram.api_key" || key == "gemini.api_key" || key == "provider.gemini.api_key" {
+    if key == "api_key" || key == "provider.api_key" || key == "deepgram.api_key" || key == "provider.deepgram.api_key" || key == "gemini.api_key" || key == "provider.gemini.api_key" || key == "groq.api_key" || key == "provider.groq.api_key" {
         cfg.api_key = v.clone()
     }
-    if key == "language" || key == "provider.language" || key == "deepgram.language" || key == "provider.deepgram.language" || key == "gemini.language" || key == "provider.gemini.language" {
+    if key == "language" || key == "provider.language" || key == "deepgram.language" || key == "provider.deepgram.language" || key == "gemini.language" || key == "provider.gemini.language" || key == "groq.language" || key == "provider.groq.language" {
         cfg.language = v.clone()
     }
     if key == "audio_backend" || key == "audio.backend" {
@@ -153,7 +184,7 @@ fn apply_kv(mut cfg: Config, key: str, value: str) {
     if key == "audio_encode" || key == "audio.encode" {
         cfg.audio_encode = v.clone()
     }
-    if key == "transport" || key == "provider.transport" || key == "deepgram.transport" || key == "provider.deepgram.transport" || key == "gemini.transport" || key == "provider.gemini.transport" {
+    if key == "transport" || key == "provider.transport" || key == "deepgram.transport" || key == "provider.deepgram.transport" || key == "gemini.transport" || key == "provider.gemini.transport" || key == "groq.transport" || key == "provider.groq.transport" {
         cfg.transport = v.clone()
     }
     if key == "clipboard" || key == "output.clipboard" {
@@ -196,13 +227,11 @@ pub fn parse_toml(content: str) -> Config {
     }
     // A hand-written config that only names the provider (e.g.
     // [provider] name = "gemini") should not inherit Deepgram defaults.
-    if cfg.provider == "gemini" {
-        if !is_valid_gemini_model(cfg.model.clone()) && cfg.model == "nova-2" {
-            cfg.model = default_model_for("gemini")
-        }
-        if cfg.api_key_env == "DEEPGRAM_API_KEY" && cfg.api_key == "" {
-            cfg.api_key_env = default_api_key_env_for("gemini")
-        }
+    if (cfg.provider == "gemini" || cfg.provider == "groq") && !is_valid_model_for(cfg.provider.clone(), cfg.model.clone()) && (cfg.model == "nova-2" || cfg.model == "nova-3") {
+        cfg.model = default_model_for(cfg.provider.clone())
+    }
+    if (cfg.provider == "gemini" || cfg.provider == "groq") && cfg.api_key_env == "DEEPGRAM_API_KEY" && cfg.api_key == "" {
+        cfg.api_key_env = default_api_key_env_for(cfg.provider.clone())
     }
     cfg
 }
@@ -377,6 +406,53 @@ test "render/parse round-trips gemini config" {
     assert parsed.provider == "gemini"
     assert parsed.model == "gemini-2.5-flash"
     assert parsed.api_key_env == "GEMINI_API_KEY"
+}
+
+test "groq model validation is provider-specific" {
+    assert is_valid_groq_model("whisper-large-v3-turbo")
+    assert is_valid_groq_model("whisper-large-v3")
+    assert !is_valid_groq_model("nova-2")
+    assert !is_valid_groq_model("whisper-")
+    assert !is_valid_groq_model("whisper large")
+    assert is_valid_model_for("groq", "whisper-large-v3-turbo")
+    assert !is_valid_model_for("groq", "nova-3")
+    let cfg = defaults()
+    cfg.provider = "groq"
+    cfg.model = "whisper-large-v3-turbo"
+    cfg.api_key_env = "GROQ_API_KEY"
+    assert validate(cfg.clone()) == ""
+    cfg.model = "nova-3"
+    assert validate(cfg.clone()) != ""
+}
+
+test "provider.groq section keys are parsed" {
+    let content = "[provider]\nname = \"groq\"\n\n[provider.groq]\nmodel = \"whisper-large-v3\"\napi_key_env = \"GROQ_API_KEY\"\nlanguage = \"en\"\ntransport = \"curl\"\n"
+    let parsed = parse_toml(content)
+    assert parsed.provider == "groq"
+    assert parsed.model == "whisper-large-v3"
+    assert parsed.api_key_env == "GROQ_API_KEY"
+    assert parsed.language == "en"
+    assert parsed.transport == "curl"
+    assert validate(parsed.clone()) == ""
+}
+
+test "groq provider name alone gets groq defaults" {
+    let parsed = parse_toml("[provider]\nname = \"groq\"\n")
+    assert parsed.model == "whisper-large-v3-turbo"
+    assert parsed.api_key_env == "GROQ_API_KEY"
+}
+
+test "render/parse round-trips groq config" {
+    let cfg = defaults()
+    cfg.provider = "groq"
+    cfg.model = "whisper-large-v3-turbo"
+    cfg.api_key_env = "GROQ_API_KEY"
+    let rendered = render_toml(cfg.clone())
+    assert rendered.contains("[provider.groq]")
+    let parsed = parse_toml(rendered)
+    assert parsed.provider == "groq"
+    assert parsed.model == "whisper-large-v3-turbo"
+    assert parsed.api_key_env == "GROQ_API_KEY"
 }
 
 test "audio encode validates and round-trips" {

@@ -57,8 +57,8 @@ pub fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Proce
     if backend != "" {
         std.sys.Stdio.eprintln("[info] recorder program: $backend")
     }
-    if cfg.transport == "curl" {
-        failures = failures + report(verba.platform.tool_exists("curl"), "curl (used for the ${cfg.provider} request)")
+    if cfg.transport == "curl" || cfg.provider == "groq" {
+        failures = failures + report(verba.platform.tool_exists("curl"), "curl (used for the ${cfg.provider} request${if cfg.provider == "groq" && cfg.transport != "curl" { "; groq always uses curl (multipart)" } else { "" }})")
     } else {
         std.sys.Stdio.eprintln("[info] transport=http (persistent connection, curl not needed)")
     }
