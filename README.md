@@ -130,10 +130,37 @@ end-to-end stop→transcript latency so you can A/B it.
 ## Providers
 
 The STT layer is a small registry (`src/stt.blood`): `transcribe()` dispatches
-on the configured provider name with a normalized result/error type. Deepgram
-defaults to a persistent HTTPS connection (`transport = "http"`), with
-`curl` as an automatic fallback. To add a provider later:
-implement it behind the same dispatch, register the name in
+on the configured provider name with a normalized result/error type. Both
+providers default to a persistent HTTPS connection (`transport = "http"`),
+with `curl` as an automatic fallback.
+
+- **Deepgram** (`provider = "deepgram"`, models `nova-2` / `nova-3`):
+  audio is uploaded as-is; the daemon caches the resolved Deepgram IP for
+  curl `--resolve`.
+- **Google Gemini** (`provider = "gemini"`, model `gemini-*`, default
+  `gemini-3.1-flash-lite`): audio is base64-encoded into a `generateContent`
+  request (`inlineData` with the audio MIME type) and the reply text is
+  used as the transcript. Empty or refusal replies surface as
+  `empty_transcript`. Only the configured Gemini endpoint receives audio.
+
+```sh
+export GEMINI_API_KEY=...
+verba setup --non-interactive --provider gemini --model gemini-3.1-flash-lite
+```
+
+```toml
+[provider]
+name = "gemini"
+model = "gemini-3.1-flash-lite"
+
+[provider.gemini]
+transport = "http"
+api_key_env = "GEMINI_API_KEY"
+```
+
+Model validation is provider-specific: Deepgram accepts only
+`nova-2` / `nova-3`, Gemini accepts the `gemini-*` family. To add a provider
+later: implement it behind the same dispatch, register the name in
 `known_providers()`, and add its config keys — daemon, bar, and output code
 stay untouched.
 

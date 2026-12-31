@@ -21,6 +21,7 @@ pub fn err(kind: str, message: str, status: u64) -> SttError {
 pub fn known_providers() -> Vec<str> {
     let v = Vec.new()
     v.push("deepgram")
+    v.push("gemini")
     v
 }
 
@@ -100,6 +101,200 @@ pub fn extract_transcript(json: str) -> str {
         i = i + d.len
     }
     json_unescape(body.clone())
+}
+
+// Extract the JSON string whose opening quote is at `start`.
+// Returns (unescaped value, index just past the closing quote).
+pub fn extract_json_string(json: str, start: u64) -> (str, u64) {
+    let body = ""
+    let i = start + 1
+    while i < json.len() {
+        let b = json.byte(i)
+        if b == 92u8 && i + 1 < json.len() {
+            body.push(json[i..i + 2].clone())
+            i = i + 2
+            continue
+        }
+        if b == 34u8 {
+            return (json_unescape(body.clone()), i + 1)
+        }
+        let d = std.text.decode_char(json, i)
+        body.push(json[i..i + d.len].clone())
+        i = i + d.len
+    }
+    (json_unescape(body.clone()), i)
+}
+
+// Pull transcript text out of a Gemini generateContent response: concatenates
+// every candidates[].content.parts[].text value. Returns "" when the shape
+// is absent (error bodies, safety blocks, malformed JSON).
+pub fn extract_gemini_text(json: str) -> str {
+    let cand = json.find("\"candidates\"") catch { NotFound { .. } => return "" }
+    // The key needle tolerates pretty-printed JSON ("text": "…" with a
+    // space after the colon, as the live API returns), not just compact.
+    let needle = "\"text\""
+    let out = ""
+    let pos = cand
+    while pos < json.len() {
+        let at = json.find_from(needle, pos) catch { NotFound { .. } => break }
+        let p = at + needle.len()
+        while p < json.len() && (json.byte(p) == 32u8 || json.byte(p) == 9u8 || json.byte(p) == 10u8 || json.byte(p) == 13u8) {
+            p = p + 1
+        }
+        if p >= json.len() || json.byte(p) != 58u8 {
+            pos = at + needle.len()
+            continue
+        }
+        p = p + 1
+        while p < json.len() && (json.byte(p) == 32u8 || json.byte(p) == 9u8 || json.byte(p) == 10u8 || json.byte(p) == 13u8) {
+            p = p + 1
+        }
+        if p >= json.len() || json.byte(p) != 34u8 {
+            pos = at + needle.len()
+            continue
+        }
+        let (value, end) = extract_json_string(json, p)
+        out.push(value)
+        pos = end
+    }
+    out
+}
+
+// Strip common model preamble ("Here's the transcription: ...") and any
+// wrapping double quotes the model added despite instructions.
+pub fn clean_gemini_text(raw: str) -> str {
+    let t = raw.trim().clone()
+    let lower = t.lower()
+    let prefixes = Vec.new()
+    prefixes.push("here is the transcription:")
+    prefixes.push("here's the transcription:")
+    prefixes.push("here is the transcribed text:")
+    prefixes.push("here is the transcript:")
+    prefixes.push("transcribed text:")
+    prefixes.push("transcription:")
+    prefixes.push("transcript:")
+    for p in prefixes.clone() {
+        if lower.starts_with(p.clone()) {
+            t = t[p.len()..t.len()].trim().clone()
+            break
+        }
+    }
+    if t.len() >= 2 && t.starts_with("\"") && t.ends_with("\"") {
+        t = t[1..t.len() - 1].trim().clone()
+    }
+    t
+}
+
+// True when the model declined to transcribe (returned prose instead of a
+// transcript). Treated by callers as an empty transcript.
+pub fn is_refusal_text(raw: str) -> bool {
+    let l = raw.lower()
+    l.contains("unable to transcribe") || l.contains("can't transcribe") || l.contains("cannot transcribe") || l.contains("can't process audio") || l.contains("cannot process audio") || l.contains("can't help with that") || l.contains("cannot help with that")
+}
+
+// Escape a string for embedding in a JSON string literal (no surrounding quotes).
+pub fn json_escape(s: str) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == 34u8 {
+            out.push("\\\"")
+            i = i + 1
+            continue
+        }
+        if b == 92u8 {
+            out.push("\\\\")
+            i = i + 1
+            continue
+        }
+        if b == 10u8 {
+            out.push("\\n")
+            i = i + 1
+            continue
+        }
+        if b == 13u8 {
+            out.push("\\r")
+            i = i + 1
+            continue
+        }
+        if b == 9u8 {
+            out.push("\\t")
+            i = i + 1
+            continue
+        }
+        if b < 32u8 {
+            out.push(" ")
+            i = i + 1
+            continue
+        }
+        let d = std.text.decode_char(s, i)
+        out.push(s[i..i + d.len].clone())
+        i = i + d.len
+    }
+    out
+}
+
+pub fn base64_encode(bytes: [u8]) -> str {
+    std.enc.base64_str(bytes, .Standard)
+}
+
+pub fn gemini_url(model: str) -> str {
+    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent"
+}
+
+pub fn gemini_prompt(language: str) -> str {
+    let base = "Transcribe this audio exactly as spoken. Output only the transcript text, with no preamble, commentary, quotes, or timestamps."
+    if language == "" {
+        return base.clone()
+    }
+    "$base The spoken language is $language; transcribe in that language."
+}
+
+pub fn gemini_request_body(prompt: str, mime: str, b64: str) -> str {
+    let s = ""
+    s.push("{\"contents\":[{\"parts\":[{\"text\":\"")
+    s.push(json_escape(prompt.clone()))
+    s.push("\"},{\"inlineData\":{\"mimeType\":\"")
+    s.push(json_escape(mime.clone()))
+    s.push("\",\"data\":\"")
+    s.push(json_escape(b64.clone()))
+    s.push("\"}}]}]}")
+    s
+}
+
+// Map an HTTP status to a normalized SttError kind.
+pub fn http_error_kind(status: u64) -> str {
+    if status == 401 || status == 403 {
+        return "auth"
+    }
+    if status == 400 || status == 404 {
+        return "bad_request"
+    }
+    if status == 429 {
+        return "rate_limit"
+    }
+    "server"
+}
+
+// Parse code=<n> out of the curl -w timing trailer; 0 when absent.
+pub fn timing_code(timing: str) -> u64 {
+    let at = timing.find("code=") catch { NotFound { .. } => return 0 }
+    let rest = timing[at + 5..timing.len()].clone()
+    let digits = ""
+    let i: u64 = 0
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b < 48u8 || b > 57u8 {
+            break
+        }
+        digits.push(rest[i..i + 1].clone())
+        i = i + 1
+    }
+    if digits == "" {
+        return 0
+    }
+    std.num.parse_u64(digits) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
 }
 
 pub fn mime_type(path: str) -> str {
@@ -246,11 +441,43 @@ pub fn http_keepalive() -> bool needs { http.Client } {
     true
 }
 
-// Transcribe through the configured provider.
-// Only Deepgram is wired today; register new providers in this dispatch.
+// Normalize a Gemini response body into a Transcript, or an
+// empty_transcript error when there is no usable text (empty, refusal,
+// or error-shaped body).
+fn gemini_transcript(cfg: verba.config.Config, body_text: str, duration_ms: u64, timing: str, status: u64) -> Result<Transcript, SttError> {
+    let text = clean_gemini_text(extract_gemini_text(body_text.clone()))
+    if text.trim() == "" || is_refusal_text(text.clone()) {
+        return .Err { error: err("empty_transcript", "provider returned no transcript: ${snippet(body_text.clone())}", status) }
+    }
+    .Ok { value: Transcript { text: text.trim().clone(), provider: cfg.provider.clone(), model: cfg.model.clone(), duration_ms: duration_ms, timing: timing.clone() } }
+}
+
+// Transcribe through the configured provider, dispatching on cfg.provider.
 // transport=http uses a pooled persistent HTTPS connection (via http.Client);
 // transport failures there fall back to the curl implementation.
 pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str, resolve_ip: str) -> Result<Transcript, SttError> needs { std.sys.Process, http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if api_key == "" {
+        return .Err { error: err("auth", "missing API key (set ${cfg.api_key_env} or run verba setup)", 0) }
+    }
+    if cfg.provider == "gemini" {
+        if cfg.transport == "http" {
+            let r = transcribe_gemini_http(cfg.clone(), audio_path.clone(), api_key.clone())
+            match r {
+                .Ok(tv) => return .Ok { value: tv },
+                .Err(e) => {
+                    if is_transport_kind(e.kind.clone()) {
+                        verba.log.warn("http transport failed (${e.kind}: ${e.message}); falling back to curl")
+                        return transcribe_gemini_curl(cfg.clone(), audio_path.clone(), api_key.clone())
+                    }
+                    return .Err { error: e }
+                }
+            }
+        }
+        return transcribe_gemini_curl(cfg.clone(), audio_path.clone(), api_key.clone())
+    }
+    if cfg.provider != "deepgram" {
+        return .Err { error: err("bad_request", "unknown provider: ${cfg.provider}", 0) }
+    }
     if cfg.transport == "http" {
         let r = transcribe_http(cfg.clone(), audio_path.clone(), api_key.clone())
         match r {
@@ -265,6 +492,79 @@ pub fn transcribe(cfg: verba.config.Config, audio_path: str, api_key: str, resol
         }
     }
     transcribe_curl(cfg.clone(), audio_path.clone(), api_key.clone(), resolve_ip.clone())
+}
+
+fn transcribe_gemini_http(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { http.Client, std.sys.Fs, std.sys.Clock } {
+    let data = std.sys.Fs.read(audio_path.clone()) catch { std.sys.IoError { .. } => return .Err { error: err("network", "failed to read audio file", 0) } }
+    let timer = std.time.Timer.start()
+    let body = gemini_request_body(gemini_prompt(cfg.language.clone()), mime_type(audio_path.clone()), base64_encode(data.view_of()))
+    let url = gemini_url(cfg.model.clone())
+    let req0 = http.ClientRequest.post(url.clone())
+    let req1 = req0.with_header("x-goog-api-key", api_key.clone()) catch { _ => return .Err { error: err("bad_request", "invalid x-goog-api-key header", 0) } }
+    let req2 = req1.with_header("Content-Type", "application/json") catch { _ => return .Err { error: err("bad_request", "invalid Content-Type header", 0) } }
+    let req3 = req2.with_timeout(http.ClientTimeout { connect_ms: 10000, headers_ms: 30000, total_ms: 120000, idle_ms: 30000 })
+    let req = req3.with_bytes_body(std.bytes.of_str(body.clone()))
+    let resp = http.Client.execute(req) catch {
+        http.ClientError.Request { kind, .. } => {
+            let k = match kind {
+                .Dns { .. } => "dns",
+                .Tls { .. } => "tls",
+                .Timeout { .. } => "timeout",
+                .Connect { .. } => "connect",
+                _ => "network",
+            }
+            return .Err { error: err(k, "http request failed: $kind", 0) }
+        },
+        http.ClientError.Response { status, body, .. } => {
+            let text_body = std.text.from_utf8_lossy(body.view_of()).clone()
+            return .Err { error: err(http_error_kind(status.to_u64()), "provider HTTP $status: ${snippet(text_body.clone())}", status.to_u64()) }
+        },
+    }
+    let elapsed = std.time.Timer.elapsed_ms(timer)
+    let body_text = std.text.from_utf8_lossy(resp.body.view_of()).clone()
+    if !resp.is_ok() {
+        return .Err { error: err(http_error_kind(resp.status.to_u64()), "provider HTTP ${resp.status}: ${snippet(body_text.clone())}", resp.status.to_u64()) }
+    }
+    gemini_transcript(cfg.clone(), body_text.clone(), elapsed, "http[total=${elapsed}ms up=${data.len()} code=${resp.status}]", resp.status.to_u64())
+}
+
+fn transcribe_gemini_curl(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { std.sys.Process, std.sys.Fs } {
+    let data = std.sys.Fs.read(audio_path.clone()) catch { std.sys.IoError { .. } => return .Err { error: err("network", "failed to read audio file", 0) } }
+    let body = gemini_request_body(gemini_prompt(cfg.language.clone()), mime_type(audio_path.clone()), base64_encode(data.view_of()))
+    // The JSON body (base64 audio) can exceed argv limits, so hand it to
+    // curl via a file next to the audio instead of --data.
+    let body_path = "$audio_path.gemini-request.json"
+    let wrote = try { std.sys.Fs.write_atomic(body_path.clone(), std.bytes.of_str(body.clone()))?; true } catch { std.sys.IoError { .. } => false }
+    if !wrote {
+        return .Err { error: err("network", "failed to write Gemini request body", 0) }
+    }
+    let url = gemini_url(cfg.model.clone())
+    let cmd = std.sys.command("curl")
+    cmd.args.push("-sS")
+    cmd.args.push("-m")
+    cmd.args.push("120")
+    cmd.args.push("-X")
+    cmd.args.push("POST")
+    cmd.args.push("-H")
+    cmd.args.push("x-goog-api-key: $api_key")
+    cmd.args.push("-H")
+    cmd.args.push("Content-Type: application/json")
+    cmd.args.push("-w")
+    cmd.args.push("\n__VERBA_TIMING__ dns=%{time_namelookup} connect=%{time_connect} tls=%{time_appconnect} ttfb=%{time_starttransfer} total=%{time_total} up=%{size_upload} down=%{size_download} code=%{http_code}")
+    cmd.args.push("--data-binary")
+    cmd.args.push("@$body_path")
+    cmd.args.push(url.clone())
+    let out = std.sys.Process.run(cmd) catch {
+        std.sys.IoError { .. } => return .Err { error: err("network", "curl failed to run (is curl installed?)", 0) },
+        std.sys.Nonzero { output } => return .Err { error: err("network", "curl exited non-zero: ${snippet(output.stderr.clone())}", 0) },
+    }
+    let (body_text, timing) = split_timing(out.stdout.clone())
+    let code = timing_code(timing.clone())
+    if code >= 400 {
+        return .Err { error: err(http_error_kind(code), "provider HTTP $code: ${snippet(body_text.clone())}", code) }
+    }
+    let timing_label = if timing == "" { "" } else { "curl[$timing]" }
+    gemini_transcript(cfg.clone(), body_text.clone(), out.elapsed_ms, timing_label.clone(), code)
 }
 
 fn transcribe_http(cfg: verba.config.Config, audio_path: str, api_key: str) -> Result<Transcript, SttError> needs { http.Client, std.sys.Fs, std.sys.Clock } {
@@ -363,7 +663,77 @@ test "extract transcript missing is empty" {
 
 test "known providers lists deepgram" {
     assert is_known("deepgram")
+    assert is_known("gemini")
     assert !is_known("openai")
+}
+
+test "base64 encode known vectors" {
+    assert base64_encode(std.bytes.of_str("").view_of()) == ""
+    assert base64_encode(std.bytes.of_str("f").view_of()) == "Zg=="
+    assert base64_encode(std.bytes.of_str("fo").view_of()) == "Zm8="
+    assert base64_encode(std.bytes.of_str("foo").view_of()) == "Zm9v"
+    assert base64_encode(std.bytes.of_str("hello world").view_of()) == "aGVsbG8gd29ybGQ="
+}
+
+test "gemini url and request body" {
+    assert gemini_url("gemini-2.5-flash") == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+    let body = gemini_request_body("Transcribe \"this\" audio", "audio/wav", "Zm9v")
+    assert body.contains("\"mimeType\":\"audio/wav\"")
+    assert body.contains("\"data\":\"Zm9v\"")
+    assert body.contains("Transcribe \\\"this\\\" audio")
+}
+
+test "extract gemini text from response parts" {
+    let json = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello world\"}],\"role\":\"model\"}}]}"
+    assert extract_gemini_text(json) == "hello world"
+    let multi = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello \"},{\"text\":\"world\"}]}}]}"
+    assert extract_gemini_text(multi) == "hello world"
+    let esc = "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"say \\\"hi\\\"\\nnow\"}]}}]}"
+    assert extract_gemini_text(esc) == "say \"hi\"\nnow"
+    assert extract_gemini_text("{}") == ""
+    assert extract_gemini_text("{\"error\":{\"message\":\"bad key\"}}") == ""
+}
+
+test "extract gemini text tolerates pretty-printed json" {
+    // The live API returns pretty-printed JSON (space after the colon),
+    // unlike the compact fixtures above.
+    let pretty = "{\n  \"candidates\": [\n    {\n      \"content\": {\n        \"parts\": [\n          {\n            \"text\": \"hello world\"\n          }\n        ]\n      }\n    }\n  ]\n}"
+    assert extract_gemini_text(pretty) == "hello world"
+    let spaced = "{ \"candidates\" : [ { \"content\" : { \"parts\" : [ { \"text\" : \"hi there\" } ] } } ] }"
+    assert extract_gemini_text(spaced) == "hi there"
+}
+
+test "clean gemini text strips preamble and quotes" {
+    assert clean_gemini_text("  hello world  ") == "hello world"
+    assert clean_gemini_text("Here is the transcription: hello world") == "hello world"
+    assert clean_gemini_text("Transcription: hello") == "hello"
+    assert clean_gemini_text("\"hello\"") == "hello"
+}
+
+test "refusal text detection" {
+    assert is_refusal_text("I can't transcribe this audio.")
+    assert is_refusal_text("I am unable to transcribe speech.")
+    assert !is_refusal_text("hello world")
+}
+
+test "http error kind mapping" {
+    assert http_error_kind(401) == "auth"
+    assert http_error_kind(403) == "auth"
+    assert http_error_kind(400) == "bad_request"
+    assert http_error_kind(404) == "bad_request"
+    assert http_error_kind(429) == "rate_limit"
+    assert http_error_kind(500) == "server"
+}
+
+test "timing code parsed from trailer" {
+    assert timing_code("dns=0.1 total=1.2 code=200") == 200
+    assert timing_code("code=401") == 401
+    assert timing_code("") == 0
+}
+
+test "json escape" {
+    assert json_escape("plain") == "plain"
+    assert json_escape("a\"b\\c\nd") == "a\\\"b\\\\c\\nd"
 }
 
 test "deepgram url includes model and language" {

@@ -18,6 +18,12 @@ is pre-1.0 (no stability guarantees yet).
 
 ### Added
 
+- Google Gemini STT provider (`provider = "gemini"`, default model
+  `gemini-3.1-flash-lite`, `GEMINI_API_KEY`): audio is sent base64-encoded via
+  `generateContent` behind the same pluggable registry as Deepgram, with
+  `transport = "http"` (persistent HTTPS) and curl fallback, provider-specific
+  model validation (`gemini-*`), and `verba setup` / `verba doctor` support
+  (closes #4).
 - Animated STT indicator in polybar/waybar `--follow` output: while
   transcribing, a pulse sweeps across the spectrum bars (animated
   client-side in the follow loop, since the daemon blocks during
